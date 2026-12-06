@@ -11,11 +11,9 @@ const fake = vi.hoisted(() => {
     writes: [] as (string | null)[],
     requests: [] as string[],
   };
-  const ticker = JSON.stringify({ success: true, ticker: { lastPrice: '570.25', changePercent: '1.5' } });
-  const candles = JSON.stringify({
-    success: true,
-    candles: Array.from({ length: 96 }, (_, i) => ({ time: 1_760_000_000 + i * 900, open: 500, high: 600, low: 400, close: 500 + i, volume: 1 })),
-  });
+  const ticker = JSON.stringify({ price: 570.25, changePct: 1.5, priceSource: 'NonKYC XBT/USDT' });
+  // xbt.live's price series: a point every 15 minutes over the last day, made fresh for each request
+  const series = () => JSON.stringify({ m: 'price', unit: 'usd', points: Array.from({ length: 96 }, (_, i) => [Date.now() - (95 - i) * 900_000, 500 + i]) });
   const native = {
     torStart: async () => undefined,
     torStatus: async () => ({ state: 'ready', progress: 100 }),
@@ -23,7 +21,7 @@ const fake = vi.hoisted(() => {
     torRepair: async () => ({ ok: true }),
     httpRequest: async (req: { url: string }) => {
       state.requests.push(req.url);
-      return { status: 200, body: req.url.includes('candles') ? candles : ticker };
+      return { status: 200, body: req.url.includes('/api/series') ? series() : ticker };
     },
     vaultGet: async () => ({ value: null }),
     vaultSet: async () => undefined,
@@ -155,9 +153,9 @@ describe('the price for a price widget', () => {
     fake.state.installed = [{ kind: 'ShrikePrice', family: 'systemSmall' }];
     const m = await model();
     await m.checkWidgets();
-    await vi.waitFor(() => expect(fake.state.requests.some((u) => u.includes('candles'))).toBe(true));
-    // The day's chart: 15-minute candles, whatever other ranges the Market tab has
-    expect(fake.state.requests.find((u) => u.includes('candles'))).toMatch(/interval=15m/);
+    await vi.waitFor(() => expect(fake.state.requests.some((u) => u.includes('/api/series'))).toBe(true));
+    // The day's chart, whatever other ranges the Market tab has
+    expect(fake.state.requests.find((u) => u.includes('/api/series'))).toMatch(/p=24h/);
     await new Promise((r) => setTimeout(r, 0));
     await m.sendWidgets();
     expect(last().price.points).toHaveLength(48);
@@ -182,8 +180,8 @@ describe('the price for a price widget', () => {
     const m = await model();
     await m.checkWidgets();
     await new Promise((r) => setTimeout(r, 0));
-    expect(fake.state.requests.some((u) => u.includes('ticker'))).toBe(true);
-    expect(fake.state.requests.some((u) => u.includes('candles'))).toBe(false);
+    expect(fake.state.requests.some((u) => u.includes('/api/price'))).toBe(true);
+    expect(fake.state.requests.some((u) => u.includes('/api/series'))).toBe(false);
   });
 });
 

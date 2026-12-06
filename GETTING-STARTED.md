@@ -128,13 +128,22 @@ If you run [Lightning Fork](https://github.com/paulscode/lightning-fork) on Star
 1. **For paying away from home,** give the dashboard an onion address first. In StartOS, either accept the **Add Onion Service** task Lightning Fork shows, or open Lightning Fork's **Dashboard** interface and add a Tor address there. Leave **SSL off**: Tor already encrypts the connection.
 2. **On your computer,** open the Lightning Fork dashboard. In its menu, choose **Mobile app**, then **Pair a phone**, and enter the dashboard's password (Lightning Fork's **Dashboard Password** action shows it).
 3. **In Crossbill,** open Settings, Node and Lightning, **Lightning**, and tap **Scan**. Point the iPhone at the code; it works once, for five minutes. The first time, iOS asks whether Crossbill may find devices on your local network: allow it, so Crossbill can reach the node at home.
-4. The **Lightning** tab appears between Market and Contacts.
+4. The **Lightning** tab appears between Market and Mining.
 
 At home, Crossbill talks to the node on your network, over HTTPS it checks against the certificate fingerprint in the code. Away from home, it uses the onion through its own Tor.
 
 **Paying a shop's Lightning invoice** usually means paying an invoice on the SHA256 chain. Your node pays it through a bridge, set up in the dashboard under **Paying SHA256 invoices**: either your own bridge, which pays with BTC from a Lightning node on the SHA256 chain on your server ([docs/own-bridge.md](docs/own-bridge.md) walks through it), or a service someone runs for you, which you pay in XBT. Crossbill says which before you pay.
 
 Changing the dashboard password, restoring Lightning Fork to another server, or a new root certificate on the server means pairing again. To remove the iPhone, use Settings, Node and Lightning, Lightning, **Unpair this iPhone**, or remove it under Mobile app in the dashboard.
+
+### Mining (optional)
+
+If you run the [KD Box Dashboard](https://github.com/crossbill-wallet/kdbox-dashboard) for Goldshell KD Box miners converted to BLAKE2b (on StartOS it's in the Crossbill registry, version 0.2.0 or later), the Mining tab shows your miners and can stop and resume them.
+
+1. **On your computer,** open the dashboard's **Web UI** and sign in, then choose **Pair Crossbill** at the top. The code works once, for ten minutes.
+2. **In Crossbill,** open the **Mining** tab, tap **Pair with your dashboard**, then **Scan**. The first time, reaching the dashboard through Tor can take a minute.
+
+The code carries the dashboard's onion address, so the Mining tab works away from home too. To remove the iPhone, use Settings, Mining, **Unpair from this dashboard**, or **Remove** under Crossbill Wallet on the dashboard's page.
 
 ### Notifications (optional)
 
@@ -177,7 +186,7 @@ Widgets can't run Tor, so they show what Crossbill last got through it, with the
 | "The node refused the RPC user name or password" | Make a new RPC user and enter it again. StartOS only shows a password once. |
 | "Couldn't reach your node" after a while | Tap the red banner, then Try Again. Check the node is running and the phone has a connection. |
 | "That code doesn't match" when turning on two-factor or sending | Set the iPhone's clock automatically (Settings, General, Date & Time), and the authenticator's device too. Codes change every 30 seconds; wait for a fresh one. |
-| The Market tab says "Couldn't reach Neoxa Exchange through Tor" | The app tries new routes by itself and shows each step. If it keeps failing, tap **Get it once without Tor**, or turn off **Get the price through Tor** in Settings. |
+| The Market tab says "Couldn't reach xbt.live through Tor" | The app tries new routes by itself and shows each step. If it keeps failing, tap **Get it once without Tor**, or turn off **Get the price through Tor** in Settings. |
 | "Tor on this iPhone stopped responding" | Close Crossbill (swipe it away in the app switcher) and open it again. |
 | Signing errors that name **ShrikeWidgets**, or an App Group | In Signing & Capabilities, choose your team for the ShrikeWidgets target too, then click Try Again. Or close Xcode, run `npm run ios:widgets` in this folder, and open it again. |
 | "Failed to show Widget" or "Could not attach to pid" right after a successful build | Xcode ran the widgets on their own. At the top of the window, change **ShrikeWidgets** next to your iPhone's name to **App**, then press Run. The widgets install with the app. |

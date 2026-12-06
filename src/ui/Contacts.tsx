@@ -4,7 +4,7 @@ import { ShrikeNative } from '../app/native';
 import { Address, Chevron, Field, Screen, copyText, parsePaymentText, shortAddress, useApp, useNav } from './kit';
 import { isServer } from '../app/target';
 
-/** The Contacts tab: addresses saved to send to again, such as exchange deposit addresses. */
+/** Contacts, from Settings: addresses saved to send to again, such as exchange deposit addresses. */
 export function Contacts() {
   const app = useApp();
   const nav = useNav();
@@ -12,7 +12,6 @@ export function Contacts() {
   return (
     <Screen
       title="Contacts"
-      back={false}
       end={
         <button onClick={() => nav.push({ name: 'contact' })} aria-label="Add a contact">
           Add

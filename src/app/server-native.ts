@@ -23,11 +23,12 @@ class NativeError extends Error {
   }
 }
 
-/** What a request is, as the server sorts it: the node's RPC, the Lightning node's mobile API, or the price. */
-export type ServerRequestKind = 'rpc' | 'lightning' | 'price';
+/** What a request is, as the server sorts it: the node's RPC, the Lightning node's mobile API, the KD Box Dashboard, or the price. */
+export type ServerRequestKind = 'rpc' | 'lightning' | 'mining' | 'price';
 
 export function requestKind(req: Pick<NativeHttpRequest, 'url' | 'method'>): ServerRequestKind {
   const u = new URL(req.url);
+  if (u.pathname.startsWith('/api/mining/') && u.hostname !== PRICE_HOSTNAME) return 'mining';
   if (u.pathname.startsWith('/api/v1/') && u.hostname !== PRICE_HOSTNAME) return 'lightning';
   return req.method === 'GET' ? 'price' : 'rpc';
 }

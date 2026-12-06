@@ -5,6 +5,9 @@
 import { WebPlugin } from '@capacitor/core';
 import type { NativeHttpRequest, NativeHttpResponse, NetworkPath, ShrikeNativePlugin, TorHealth, TorRepairResult, TorStatus, WidgetTrouble } from './native';
 import { certFingerprint } from '../core/lfapi';
+import { PRICE_HOST } from '../core/price';
+
+const PRICE_HOSTNAME = new URL(PRICE_HOST).hostname;
 
 const memoryVault = new Map<string, string>();
 
@@ -87,7 +90,8 @@ export class ShrikeNativeWeb extends WebPlugin implements ShrikeNativePlugin {
 
   async httpRequest(req: NativeHttpRequest): Promise<NativeHttpResponse> {
     const u = new URL(req.url);
-    if (u.pathname.startsWith('/api/v1/') && u.hostname !== 'neoxa.exchange') return this.lightning(req, u);
+    if (u.pathname.startsWith('/api/mining/')) return this.mining(req, u);
+    if (u.pathname.startsWith('/api/v1/') && u.hostname !== PRICE_HOSTNAME) return this.lightning(req, u);
     if (req.method === 'GET') {
       if (req.useTor) {
         const mode = devTor();
@@ -95,7 +99,7 @@ export class ShrikeNativeWeb extends WebPlugin implements ShrikeNativePlugin {
         await pause(700);
         if (mode === 'no-route') throw new Refused('Could not connect to the server. (-1004, 2)', 'network');
       }
-      // Public price data: https://neoxa.exchange/api/... -> /__price/api/..., forwarded by vite.config.ts.
+      // Public price data: https://xbt.live/api/... -> /__price/api/..., forwarded by vite.config.ts.
       // Never through Tor here; the browser version is for testing screens only
       const res = await fetch(`/__price${u.pathname}${u.search}`, { headers: req.headers });
       return { status: res.status, body: await res.text() };
@@ -121,6 +125,28 @@ export class ShrikeNativeWeb extends WebPlugin implements ShrikeNativePlugin {
    * https://<home address or onion>/api/v1/... -> /__lf/api/v1/..., forwarded by vite.config.ts to DEV_LF_TARGET.
    * The pretend node's root certificate, from /__mock/root, stands in for the TLS chain the iPhone checks.
    */
+  /**
+   * The KD Box Dashboard's API for the Mining tab: whatever the pairing code says, it goes to the dashboard that
+   * vite.config.ts forwards /__kdbox to (one run with --demo on this Mac, by default).
+   */
+  private async mining(req: NativeHttpRequest, u: URL): Promise<NativeHttpResponse> {
+    if (u.hostname.endsWith('.onion') && !req.useTor) throw new Error('An onion address needs Tor');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), req.timeoutMs);
+    try {
+      const res = await fetch(`/__kdbox${u.pathname}${u.search}`, {
+        method: req.method ?? 'POST',
+        headers: req.headers,
+        body: req.method === 'GET' ? undefined : req.body,
+        signal: ctrl.signal,
+        redirect: 'manual',
+      });
+      return { status: res.status, body: await res.text() };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async lightning(req: NativeHttpRequest, u: URL): Promise<NativeHttpResponse> {
     const onion = u.hostname.endsWith('.onion');
     const mode = devLf();

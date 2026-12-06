@@ -14,7 +14,7 @@ export const WIDGET_SNAPSHOT_VERSION = 1;
 export const PRICE_WIDGET = 'ShrikePrice';
 export const BALANCE_WIDGET = 'ShrikeBalance';
 
-/** Most points in a widget's chart. The day's 96 fifteen-minute closes are thinned to this. */
+/** Most points in a widget's chart. The day's prices are thinned to this when there are more. */
 export const WIDGET_CHART_POINTS = 48;
 /** How old the day's chart can get before the app fetches it again for the widgets. */
 export const WIDGET_CHART_MAX_AGE_MS = 15 * 60_000;

@@ -91,11 +91,22 @@ export function paymentsOffAnswer(): { status: number; body: string } {
 /** Headers passed on to Lightning Fork. Anything else from the page is dropped. */
 export const LIGHTNING_HEADERS: ReadonlySet<string> = new Set(['accept', 'authorization', 'content-type', 'x-lf-capabilities']);
 
+/** The KD Box Dashboard calls the Mining tab makes (src/core/kdbox.ts), and nothing else of the dashboard. */
+export const MINING_PATHS: ReadonlySet<string> = new Set(['/api/mining/v1/pair', '/api/mining/v1/status', '/api/mining/v1/action', '/api/mining/v1/unpair']);
+
+export function miningPath(pathname: string): string {
+  if (!MINING_PATHS.has(pathname)) throw new PolicyError('Not a call of the KD Box Dashboard’s API for Crossbill');
+  return pathname;
+}
+
+/** Headers passed on to the KD Box Dashboard. Anything else from the page is dropped. */
+export const MINING_HEADERS: ReadonlySet<string> = new Set(['accept', 'authorization', 'content-type']);
+
 /** The price comes from this host only (src/core/price.ts), and only its public API. */
-export const PRICE_HOST = 'neoxa.exchange';
+export const PRICE_HOST = 'xbt.live';
 
 export function pricePath(url: URL): string {
-  if (url.protocol !== 'https:' || url.hostname !== PRICE_HOST || url.port) throw new PolicyError('Prices come from Neoxa Exchange only');
-  if (!/^\/api\/[A-Za-z0-9/_.-]*$/.test(url.pathname) || url.pathname.includes('..')) throw new PolicyError('Not a call of Neoxa Exchange’s public API');
+  if (url.protocol !== 'https:' || url.hostname !== PRICE_HOST || url.port) throw new PolicyError('Prices come from xbt.live only');
+  if (!/^\/api\/[A-Za-z0-9/_.-]*$/.test(url.pathname) || url.pathname.includes('..')) throw new PolicyError('Not a call of xbt.live’s public API');
   return `${url.pathname}${url.search}`;
 }

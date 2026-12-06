@@ -46,7 +46,7 @@ export const LINK_GROUPS: LinkGroup[] = [
     title: 'Explore and trade',
     links: [
       { name: 'mempool.guide', url: 'https://mempool.guide/', detail: 'Block explorer for the BLAKE2b chain.' },
-      { name: 'Neoxa Exchange, XBT/USDC', url: PRICE_PAGE, detail: 'Where this app’s price comes from.' },
+      { name: 'xbt.live, XBT price and network', url: PRICE_PAGE, detail: 'Where this app’s price comes from: the markets it follows, its charts and its API.' },
     ],
   },
 ];

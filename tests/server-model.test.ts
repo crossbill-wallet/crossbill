@@ -51,6 +51,7 @@ const s = await startServer(
     network: 'testnet4',
     rpc: { url: new URL(`http://127.0.0.1:${knotsPort}`), user: 'u', password: 'p', cookieFile: null, ca: null },
     lightning: { url: new URL(`http://127.0.0.1:${lfPort}`), ca: null, paymentsOverride: null },
+    mining: { url: null },
     tor: null,
     extraRpcMethods: [],
     version: 'test',

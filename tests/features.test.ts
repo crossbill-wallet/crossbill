@@ -18,7 +18,7 @@ import {
   totp,
   verifyTotp,
 } from '../src/core/totp';
-import { candlesUrl, formatPercent, formatPrice, formatUsd, parseCandles, parseTicker, PriceError, tickerUrl, toMillis } from '../src/core/price';
+import { changeAcross, formatPercent, formatPrice, formatUsd, parseSeries, parseTicker, PriceError, seriesUrl, tickerUrl, toMillis } from '../src/core/price';
 import { SKINS, tierFor } from '../src/app/look';
 import { DONATION_ADDRESS, LINK_GROUPS } from '../src/app/links';
 import { decodeAddress } from '../src/core/script';
@@ -115,48 +115,65 @@ describe('recovery codes', () => {
 });
 
 describe('XBT price', () => {
-  it('reads the ticker, with numbers as strings or numbers', () => {
+  it('reads xbt.live’s price, with its 24-hour figures and the market it came from', () => {
     const body = JSON.stringify({
-      success: true,
-      pair: 'BTCB2_USDC',
-      ticker: { lastPrice: '540.50', change: -34.2, changePercent: '-5.95', high24h: '590', low24h: 530.1, volume24h: '12.5', quoteVolume24h: 6800, trades24h: 41, computedAt: '2026-10-18T12:00:00Z', bestBid: '539', bestAsk: '541', spread: '2' },
+      updated: 1796594205201,
+      errors: { nonkycMarket: '400' },
+      venues: [
+        { venue: 'NonKYC XBT/USDT', price: 137.4, bid: 137.22, ask: '137.47', volumeUsd: 691781.1372, volumeBase: 4968.4591, high: 160.05, low: 130 },
+        { venue: 'Neoxa XBT/USDC', price: 199, bid: null, ask: null, volumeUsd: 0, volumeBase: 0, high: 199, low: 199, changePct: 0, note: 'deposits closed' },
+      ],
+      price: '137.4',
+      priceSource: 'NonKYC XBT/USDT',
+      stats24: { high: 160.05, low: 130, volUsd: 691781.1372, volBase: 4968.4591 },
     });
     const t = parseTicker(body);
-    expect(t.last).toBe(540.5);
-    expect(t.changePercent).toBe(-5.95);
-    expect(t.low24h).toBe(530.1);
-    expect(t.volume24h).toBe(12.5);
-    expect(t.bestAsk).toBe(541);
-    expect(t.computedAt).toBe(Date.parse('2026-10-18T12:00:00Z'));
+    expect(t.last).toBe(137.4);
+    expect(t.source).toBe('NonKYC XBT/USDT');
+    expect(t.bestBid).toBe(137.22);
+    expect(t.bestAsk).toBe(137.47);
+    expect(t.low24h).toBe(130);
+    expect(t.volume24h).toBe(4968.4591);
+    expect(t.quoteVolume24h).toBe(691781.1372);
+    // The headline market gave no change, and another market's isn't borrowed
+    expect(t.changePercent).toBeNull();
+    expect(t.computedAt).toBe(1796594205201);
+    expect(parseTicker(JSON.stringify({ price: 150, changePct: -5 })).changePercent).toBe(-5);
   });
 
   it('says what went wrong instead of showing a wrong price', () => {
     expect(() => parseTicker('<html>blocked</html>', 403)).toThrow(/HTTP 403/);
-    expect(() => parseTicker(JSON.stringify({ success: false, error: 'Unknown pair' }))).toThrow(/Unknown pair/);
-    expect(() => parseTicker(JSON.stringify({ success: true, ticker: { lastPrice: null } }))).toThrow(PriceError);
-    expect(() => parseTicker(JSON.stringify({ success: true, ticker: { lastPrice: '0' } }))).toThrow(PriceError);
+    expect(() => parseTicker(JSON.stringify({ error: 'busy' }), 503)).toThrow(/busy/);
+    expect(() => parseTicker(JSON.stringify({ price: null }))).toThrow(PriceError);
+    expect(() => parseTicker(JSON.stringify({ price: '0' }))).toThrow(PriceError);
   });
 
-  it('reads candles in either time format, oldest first, skipping broken ones', () => {
+  it('reads the price series for a range, oldest first, keeping one point from before it', () => {
+    const now = 1796594205201;
+    const day = 86_400_000;
     const body = JSON.stringify({
-      candles: [
-        { time: '2026-10-18T02:00:00Z', open: '1', high: '3', low: '1', close: '2', volume: '5' },
-        { time: 1760745600, open: 1, high: 2, low: 1, close: 1.5, volume: 1 },
-        { time: 1760749200000, close: 2.5 },
-        { time: 'never', close: 9 },
-        { time: 1760752800, close: null },
+      m: 'price',
+      unit: 'usd',
+      points: [
+        [now - 3 * day, 100],
+        [now - 2 * day, 'broken'],
+        [now - day - 1000, 120],
+        [now - 1000, 140],
+        [now - day / 2, 130],
+        ['never', 9],
       ],
     });
-    const c = parseCandles(body);
-    expect(c.map((x) => x.close)).toEqual([1.5, 2.5, 2]);
-    expect(c[0].time).toBe(1760745600000);
-    expect(c[1].open).toBe(2.5);
-    expect(parseCandles(JSON.stringify({ candles: [[1760745600, 1, 2, 0.5, 1.2, 3]] }))[0].close).toBe(1.2);
+    const c = parseSeries(body, 200, day, now);
+    expect(c.map((x) => x.close)).toEqual([120, 130, 140]);
+    expect(changeAcross(c, 150)).toBe(25);
+    // /api/history's bare list reads the same way
+    expect(parseSeries(JSON.stringify([[1788220800000, 90], [1788278400000, 89]])).length).toBe(2);
+    expect(() => parseSeries(JSON.stringify({ nothing: true }))).toThrow(PriceError);
   });
 
-  it('asks Neoxa for the documented pair and endpoints', () => {
-    expect(tickerUrl()).toBe('https://neoxa.exchange/api/exchange/ticker/BTCB2_USDC');
-    expect(candlesUrl('1h', 168)).toBe('https://neoxa.exchange/api/exchange/candles/BTCB2_USDC?interval=1h&limit=168');
+  it('asks xbt.live’s documented endpoints', () => {
+    expect(tickerUrl()).toBe('https://xbt.live/api/price');
+    expect(seriesUrl('1w')).toBe('https://xbt.live/api/series?m=price&p=1w');
   });
 
   it('formats dollars, prices and changes', () => {

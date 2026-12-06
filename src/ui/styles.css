@@ -1031,6 +1031,27 @@ textarea.input {
   color: var(--ember);
 }
 
+/* A miner that's working, on the Mining tab: the cyan eye */
+.pill.eye {
+  border-color: var(--eye);
+  color: var(--eye);
+}
+
+/* What needs a look on the Mining tab: a safety stop, an unreachable miner, a hot chip */
+.row .meta.hot,
+.facts dd.hot {
+  color: var(--ember);
+}
+
+.facts dd.wrap {
+  word-break: break-all;
+}
+
+/* The total hashrate sits where the balance does, but isn't a button */
+.band div.balance {
+  cursor: default;
+}
+
 /* ------------------------------------------------------------ sheet */
 
 .scrim {
