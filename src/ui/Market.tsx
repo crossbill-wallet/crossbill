@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CHART_RANGES, formatCompact, formatPercent, formatPrice, formatUsd, type Candle } from '../core/price';
+import { CHART_RANGES, formatCompact, formatPercent, formatPrice, formatUsd, PRICE_PAGE, type Candle } from '../core/price';
 import { friendlyError } from '../app/model';
 import { LINK_GROUPS } from '../app/links';
 import { Chevron, openLink, useApp } from './kit';
@@ -50,7 +50,7 @@ export function Market() {
         </div>
         {!app.settings.prices ? (
           <div className="price-card">
-            <p style={{ marginTop: 0 }}>Prices are off, so this app doesn’t contact Neoxa Exchange.</p>
+            <p style={{ marginTop: 0 }}>Prices are off, so this app doesn’t contact xbt.live.</p>
             <button className="btn secondary" onClick={() => void app.updateSettings({ prices: true })}>
               Turn prices on
             </button>
@@ -59,7 +59,7 @@ export function Market() {
           <>
             <div className="price-card">
             <div className="pair">
-              XBT <span>/ USDC</span>
+              XBT <span>/ USD</span>
             </div>
             <div className={`price${stale ? ' stale' : ''}${!t ? ' empty' : ''}`}>
               {t ? formatPrice(t.last) : p.problem && !p.loading ? 'No price yet' : <span className="price-skeleton" aria-label="Getting the price" />}
@@ -80,9 +80,12 @@ export function Market() {
               )}
             </div>
             <div className="source">
+              <button className="btn link" onClick={() => void openLink(PRICE_PAGE)}>
+                Data: xbt.live
+              </button>
               {stale && t
-                ? `Last price from Neoxa Exchange, ${ago(p.at)}`
-                : `Neoxa Exchange${p.viaTor ? ', through Tor' : app.settings.pricesOverTor && p.at ? ', without Tor this time' : app.settings.pricesOverTor ? ', through Tor' : ''}${p.at ? `, updated ${ago(p.at)}` : ''}`}
+                ? `, last price ${ago(p.at)}`
+                : `${p.viaTor ? ', through Tor' : app.settings.pricesOverTor && p.at ? ', without Tor this time' : app.settings.pricesOverTor ? ', through Tor' : ''}${p.at ? `, updated ${ago(p.at)}` : ''}`}
               {p.loading && !p.showSteps ? <span className="spinner small" aria-label="Updating" /> : null}
             </div>
             </div>
@@ -103,9 +106,15 @@ export function Market() {
               <div>
                 <dt>24-hour volume</dt>
                 <dd className="mono">
-                  {formatCompact(t.volume24h)} XBT{t.quoteVolume24h != null ? `, ${formatCompact(t.quoteVolume24h)} USDC` : ''}
+                  {formatCompact(t.volume24h)} XBT{t.quoteVolume24h != null ? `, $${formatCompact(t.quoteVolume24h)}` : ''}
                 </dd>
               </div>
+              {t.source && (
+                <div>
+                  <dt>Price from</dt>
+                  <dd>{t.source}</dd>
+                </div>
+              )}
               <div>
                 <dt>Best bid and ask</dt>
                 <dd className="mono">{t.bestBid != null && t.bestAsk != null ? `${formatPrice(t.bestBid)}, ${formatPrice(t.bestAsk)}` : 'Not given'}</dd>
@@ -122,7 +131,7 @@ export function Market() {
               </div>
             </dl>
           )}
-            <p className="note">One exchange’s last trade, shown for reference. Prices on a young market can move fast and differ between exchanges.</p>
+            <p className="note">xbt.live’s headline price, from the market it trusts most at the time, shown for reference. Prices on a young market can move fast and differ between exchanges.</p>
           </>
         )}
 
@@ -130,7 +139,7 @@ export function Market() {
       <div className="prose">
         <p>
           XBT here is bitcoin on the BLAKE2b chain. At block 961,640, on 30 August 2026, nodes running Bitcoin Knots changed Bitcoin’s proof of work from SHA256d to BLAKE2b, so the miners still on
-          SHA256d can’t add blocks to this chain. Neoxa Exchange lists the coin as XBT, and as BTCB2 in its data.
+          SHA256d can’t add blocks to this chain. Exchanges list the coin as XBT, or as BTCB2.
         </p>
         <p>From the fork until 1 September 2027 the chain also limits arbitrary data in transactions, and blocks are capped at about 300 kB.</p>
         <p>
@@ -298,15 +307,15 @@ function PriceChart() {
     let alive = true;
     const cached = chartCache.get(range);
     setHover(null);
-    // The hour's chart is a minute at a time, so it's asked again after a minute; the others after five
-    if (cached && Date.now() - cached.at < (r.interval === '1m' ? 60_000 : 300_000)) {
+    // Asked again after five minutes
+    if (cached && Date.now() - cached.at < 300_000) {
       setCandles(cached.candles);
       setError(null);
       return;
     }
     setCandles(cached?.candles ?? null);
     app
-      .loadCandles(r.interval, r.limit)
+      .loadChart(r.id)
       .then((c) => {
         chartCache.set(range, { at: Date.now(), candles: c });
         if (alive) {
@@ -319,7 +328,7 @@ function PriceChart() {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range, r.interval, r.limit, app, retryKey]);
+  }, [range, r.id, app, retryKey]);
 
   const W = 320;
   const H = 150;
@@ -354,14 +363,14 @@ function PriceChart() {
         {sel ? (
           <>
             <span className="mono">{formatPrice(sel.close)}</span>{' '}
-            <span className="note">{new Date(sel.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: r.interval === '1d' ? undefined : 'numeric', minute: r.interval === '1d' ? undefined : '2-digit' })}</span>
+            <span className="note">{new Date(sel.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: r.spanMs > 31 * 86_400_000 ? undefined : 'numeric', minute: r.spanMs > 31 * 86_400_000 ? undefined : '2-digit' })}</span>
           </>
         ) : change != null && candles ? (
           <span className="note">
             {formatPercent(change)}{' '}
-            {candles.length < r.limit * 0.9
-              ? `since ${new Date(candles[0].time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, as far back as this market goes`
-              : `over the last ${r.label === '1H' ? 'hour' : r.label === '1D' ? 'day' : r.label === '1W' ? 'week' : r.label === '1M' ? 'month' : 'year'}`}
+            {candles[0].time > Date.now() - r.spanMs * 0.9
+              ? `since ${new Date(candles[0].time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, as far back as xbt.live’s prices go`
+              : `over the last ${r.word}`}
           </span>
         ) : (
           <span className="note">{error ? ' ' : 'Loading price history'}</span>

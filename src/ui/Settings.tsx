@@ -41,16 +41,19 @@ export function Settings() {
   const node = app.settings.node;
   const skin = SKINS.find((x) => x.id === app.skin)!;
   const wallets = app.networkWallets().length;
+  const contacts = app.networkContacts().length;
   const open = (group: SettingsGroupId) => nav.push({ name: 'settings-group', group });
   return (
     <Screen title="Settings" back={false}>
       <Row title="Wallets" meta={`${wallets} wallet${wallets === 1 ? '' : 's'} on this ${isServer ? 'server' : 'iPhone'}`} onClick={() => open('wallets')} />
+      <Row title="Contacts" meta={contacts ? `${contacts} saved address${contacts === 1 ? '' : 'es'}` : 'Addresses you send to again'} onClick={() => nav.push({ name: 'contacts' })} />
       <Row
         title="Security"
         meta={[app.settings.twoFactor ? 'Two-factor on' : 'Two-factor off', !isServer && (app.pinOn ? 'app PIN on' : 'app PIN off'), 'backup'].filter(Boolean).join(', ')}
         onClick={() => open('security')}
       />
       <Row title="Node and Lightning" meta={`${node ? (node.useTor ? 'Your node, through Tor' : 'Your node') : 'No node set up'}${app.lightning.paired ? ', Lightning paired' : ''}, block explorer, replay protection`} onClick={() => open('node')} />
+      <Row title="Mining" meta={app.mining.paired ? 'Paired with your KD Box Dashboard' : 'Not paired with a KD Box Dashboard'} onClick={() => nav.push({ name: 'mining-settings' })} />
       <Row title={isServer ? 'Appearance' : 'Appearance and widgets'} meta={`${skin.name} skin, amounts in ${app.settings.balanceView === 'usd' && app.settings.prices ? 'US dollars' : app.settings.unit}${isServer ? '' : ', widgets'}`} onClick={() => open('look')} />
       {!isServer && !app.inDecoy && <Row title="Notifications" meta={notificationsSummary(app)} onClick={() => open('notifications')} />}
       <Row title="Spending" meta="Spending whole addresses together" onClick={() => open('spending')} />
@@ -185,7 +188,7 @@ export function SettingsGroup({ group }: { group: SettingsGroupId }) {
       </div>
       <Toggle
         label="XBT price"
-        detail="From Neoxa Exchange, for the Market tab and the dollar balance. Asks for the price only, never for anything about your wallets."
+        detail="From xbt.live, for the Market tab and the dollar balance. Asks for the price only, never for anything about your wallets."
         checked={app.settings.prices}
         onChange={(v) => void app.updateSettings({ prices: v, ...(v ? {} : { balanceView: 'coin' as const }) })}
       />

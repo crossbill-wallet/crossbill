@@ -7,6 +7,7 @@ import { NavProvider, Screen, TabBar, useApp, useNav, useTabSwipe, type Route } 
 import { Home } from './Home';
 import { Market } from './Market';
 import { ContactEdit, Contacts } from './Contacts';
+import { MiningPair, MiningSettings, MiningTab } from './Mining';
 import { Receive } from './Receive';
 import { Send } from './Send';
 import { Bump, TxDetail } from './Tx';
@@ -160,6 +161,12 @@ function Current({ route }: { route: Route }) {
       return <LightningReceive />;
     case 'ln-settings':
       return <LightningSettings />;
+    case 'mining':
+      return <MiningTab />;
+    case 'mining-pair':
+      return <MiningPair />;
+    case 'mining-settings':
+      return <MiningSettings />;
     case 'contacts':
       return <Contacts />;
     case 'settings':

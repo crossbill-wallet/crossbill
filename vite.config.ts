@@ -45,9 +45,15 @@ export default defineConfig(({ mode }) => {
               changeOrigin: true,
               rewrite: (p) => p.replace(/^\/__lf/, '') || '/',
             },
-            // The XBT price, straight from Neoxa Exchange (or a stand-in for tests) without Tor
+            // The KD Box Dashboard, for the Mining tab: one run with --demo on this Mac by default
+            '/__kdbox': {
+              target: process.env.DEV_KDBOX_TARGET ?? 'http://127.0.0.1:8765',
+              changeOrigin: true,
+              rewrite: (p) => p.replace(/^\/__kdbox/, '') || '/',
+            },
+            // The XBT price, straight from xbt.live (or a stand-in for tests) without Tor
             '/__price': {
-              target: process.env.DEV_PRICE_TARGET ?? 'https://neoxa.exchange',
+              target: process.env.DEV_PRICE_TARGET ?? 'https://xbt.live',
               changeOrigin: true,
               rewrite: (p) => p.replace(/^\/__price/, '') || '/',
             },

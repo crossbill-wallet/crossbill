@@ -11,7 +11,7 @@ Plan on about an hour the first time, most of it waiting for downloads.
 - **A Mac** with enough free space for Xcode (it's a large download).
 - **An iPhone** with a passcode and Face ID or Touch ID, and a cable to connect it to the Mac.
 - **An Apple ID.** A free one works, but the app stops opening after 7 days until you install it again from the Mac (see [Keeping it running](#keeping-it-running)). A paid Apple Developer account, 99 USD a year, makes that a year.
-- **A Bitcoin Knots node that follows the BLAKE2b chain,** reachable over Tor, with an RPC user and password. Step 5 shows how on StartOS.
+- **A Bitcoin Knots node that follows the BLAKE2b chain,** reachable over Tor, with an RPC user and password. That means Bitcoin Knots 29.4.1 or later. The pre-RDTS Knots flavor and Bitcoin Core follow the SHA256 chain instead. Step 5 shows how on StartOS.
 - **Seed words** for a wallet you already use in Shrike, or nothing, and the app makes a new wallet.
 
 ## Step 1: Install Xcode
@@ -74,6 +74,12 @@ Add an `rpcauth` line to `bitcoin.conf` (the `rpcauth.py` script that comes with
 
 The node must be Bitcoin Knots following the BLAKE2b fork, with its wallet feature turned on. The app keeps watch-only copies of your wallets in a node wallet called `cormorant`, the same one desktop Shrike uses.
 
+### Which chain your node follows
+
+Bitcoin Knots 29.4.1 or later follows the BLAKE2b chain. The pre-RDTS Knots flavor and Bitcoin Core follow the SHA256 chain. On StartOS the Bitcoin service offers these as flavors, and a service that depends on Bitcoin can't choose one, so check which flavor you installed.
+
+Crossbill doesn't refuse a node on the other chain. It connects, and shows **Not replay protected** with the reason, such as that the node's tip isn't a fork header. A send signed on the phone is then not protected either: its signature is valid on both chains. A wallet that signs on a Krux can't send at all. Crossbill stops with "Your Krux only signs replay-protected transactions", since that is all Paperclip's firmware signs.
+
 ## Step 6: Add a wallet
 
 - **A wallet you already use in Shrike:** choose **Use my seed words**, pick the number of words, and type them in order. Add the passphrase if it has one. If desktop Shrike already uses this node, the app finds the wallet there and needs no scan. Otherwise pick the address type and a date before the wallet's first payment, and your node scans from there.
@@ -122,13 +128,22 @@ If you run [Lightning Fork](https://github.com/paulscode/lightning-fork) on Star
 1. **For paying away from home,** give the dashboard an onion address first. In StartOS, either accept the **Add Onion Service** task Lightning Fork shows, or open Lightning Fork's **Dashboard** interface and add a Tor address there. Leave **SSL off**: Tor already encrypts the connection.
 2. **On your computer,** open the Lightning Fork dashboard. In its menu, choose **Mobile app**, then **Pair a phone**, and enter the dashboard's password (Lightning Fork's **Dashboard Password** action shows it).
 3. **In Crossbill,** open Settings, Node and Lightning, **Lightning**, and tap **Scan**. Point the iPhone at the code; it works once, for five minutes. The first time, iOS asks whether Crossbill may find devices on your local network: allow it, so Crossbill can reach the node at home.
-4. The **Lightning** tab appears between Market and Contacts.
+4. The **Lightning** tab appears between Market and Mining.
 
 At home, Crossbill talks to the node on your network, over HTTPS it checks against the certificate fingerprint in the code. Away from home, it uses the onion through its own Tor.
 
 **Paying a shop's Lightning invoice** usually means paying an invoice on the SHA256 chain. Your node pays it through a bridge, set up in the dashboard under **Paying SHA256 invoices**: either your own bridge, which pays with BTC from a Lightning node on the SHA256 chain on your server ([docs/own-bridge.md](docs/own-bridge.md) walks through it), or a service someone runs for you, which you pay in XBT. Crossbill says which before you pay.
 
 Changing the dashboard password, restoring Lightning Fork to another server, or a new root certificate on the server means pairing again. To remove the iPhone, use Settings, Node and Lightning, Lightning, **Unpair this iPhone**, or remove it under Mobile app in the dashboard.
+
+### Mining (optional)
+
+If you run the [KD Box Dashboard](https://github.com/crossbill-wallet/kdbox-dashboard) for Goldshell KD Box miners converted to BLAKE2b (on StartOS it's in the Crossbill registry, version 0.2.0 or later), the Mining tab shows your miners and can stop and resume them.
+
+1. **On your computer,** open the dashboard's **Web UI** and sign in, then choose **Pair Crossbill** at the top. The code works once, for ten minutes.
+2. **In Crossbill,** open the **Mining** tab, tap **Pair with your dashboard**, then **Scan**. The first time, reaching the dashboard through Tor can take a minute.
+
+The code carries the dashboard's onion address, so the Mining tab works away from home too. To remove the iPhone, use Settings, Mining, **Unpair from this dashboard**, or **Remove** under Crossbill Wallet on the dashboard's page.
 
 ### Notifications (optional)
 
@@ -171,7 +186,7 @@ Widgets can't run Tor, so they show what Crossbill last got through it, with the
 | "The node refused the RPC user name or password" | Make a new RPC user and enter it again. StartOS only shows a password once. |
 | "Couldn't reach your node" after a while | Tap the red banner, then Try Again. Check the node is running and the phone has a connection. |
 | "That code doesn't match" when turning on two-factor or sending | Set the iPhone's clock automatically (Settings, General, Date & Time), and the authenticator's device too. Codes change every 30 seconds; wait for a fresh one. |
-| The Market tab says "Couldn't reach Neoxa Exchange through Tor" | The app tries new routes by itself and shows each step. If it keeps failing, tap **Get it once without Tor**, or turn off **Get the price through Tor** in Settings. |
+| The Market tab says "Couldn't reach xbt.live through Tor" | The app tries new routes by itself and shows each step. If it keeps failing, tap **Get it once without Tor**, or turn off **Get the price through Tor** in Settings. |
 | "Tor on this iPhone stopped responding" | Close Crossbill (swipe it away in the app switcher) and open it again. |
 | Signing errors that name **ShrikeWidgets**, or an App Group | In Signing & Capabilities, choose your team for the ShrikeWidgets target too, then click Try Again. Or close Xcode, run `npm run ios:widgets` in this folder, and open it again. |
 | "Failed to show Widget" or "Could not attach to pid" right after a successful build | Xcode ran the widgets on their own. At the top of the window, change **ShrikeWidgets** next to your iPhone's name to **App**, then press Run. The widgets install with the app. |

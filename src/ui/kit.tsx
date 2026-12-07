@@ -88,7 +88,7 @@ export function useMoney() {
 // ------------------------------------------------------------------ navigation
 
 /** The screens on the tab bar (Lightning once paired). Everything else is pushed on top of one of them. */
-export type TabName = 'home' | 'market' | 'lightning' | 'contacts' | 'settings';
+export type TabName = 'home' | 'market' | 'lightning' | 'mining' | 'settings';
 
 export type Route =
   | { name: 'home' }
@@ -98,6 +98,9 @@ export type Route =
   | { name: 'ln-send'; input?: string }
   | { name: 'ln-receive' }
   | { name: 'ln-settings' }
+  | { name: 'mining' }
+  | { name: 'mining-pair' }
+  | { name: 'mining-settings' }
   | { name: 'contacts' }
   | { name: 'settings' }
   | { name: 'settings-group'; group: SettingsGroupId }
@@ -245,6 +248,18 @@ export function ContactsIcon({ size = 26 }: { size?: number }) {
   );
 }
 
+/** A pickaxe, for the Mining tab: the handle, and the head curving over its top. */
+export function MiningIcon({ size = 26 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden {...ICON}>
+      <path d="M3.6 20.4 14.4 9.6" />
+      <path d="M7.6 3.9c4.7-1.3 9.2.2 12.5 4.1" />
+      <path d="M20.1 8c.9 2.6.9 5.2-.1 7.9" />
+      <path d="M12.6 7.8l3.6 3.6" />
+    </svg>
+  );
+}
+
 const SNOWFLAKE_PATH =
   'M12 22L12 2M20.66 17L3.34 7M20.66 7L3.34 17M14.9 3.8L12 6.5L9.1 3.8M6.35 5.39L7.24 9.25L3.45 10.41M3.45 13.59L7.24 14.75L6.35 18.61M9.1 20.2L12 17.5L14.9 20.2M17.65 18.61L16.76 14.75L20.55 13.59M20.55 10.41L16.76 9.25L17.65 5.39';
 
@@ -260,7 +275,7 @@ const TABS: { name: TabName; label: string; icon: (p: { size?: number }) => Reac
   { name: 'home', label: 'Wallet', icon: WalletIcon },
   { name: 'market', label: 'Market', icon: MarketIcon },
   { name: 'lightning', label: 'Lightning', icon: LightningIcon },
-  { name: 'contacts', label: 'Contacts', icon: ContactsIcon },
+  { name: 'mining', label: 'Mining', icon: MiningIcon },
   { name: 'settings', label: 'Settings', icon: GearIcon },
 ];
 

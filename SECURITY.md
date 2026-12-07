@@ -41,6 +41,13 @@ A payment is written down on the iPhone, with a request ID, before it's sent. Wh
 
 The duress PIN opens a session with no Lightning tab, and pairing fails there as if the node were unreachable. Backups don't hold the dashboard key or the pairing.
 
+
+## Mining
+
+With the Mining tab paired, Crossbill holds a key to your KD Box Dashboard, in the Keychain on this device (in the server's vault on StartOS). The key can read the miners' readings and stop, resume or clear a safety stop on a miner, as the dashboard's own page can. It can't add, change or remove miners, see their SSH passwords, or pair anything else, and it can't touch any coins. The dashboard keeps only a hash of it. Remove the app under Crossbill Wallet on the dashboard's page if the iPhone is lost; that cuts it off at once.
+
+Crossbill reaches the dashboard at the onion address in its pairing code, through Tor, which authenticates the onion itself. Redirects are never followed, so the key is sent only there. On StartOS the server reaches the dashboard inside the Start9, and passes on only the four calls the Mining tab makes, with only the key's header.
+
 ## Notifications
 
 Notifications are off until you turn them on. A background check reads your node, and your Lightning node when paired, while the iPhone may be locked. iOS only lets the app read a Keychain item then if it was stored to allow it, so turning notifications on stores the node's RPC password and the Lightning dashboard key again, readable after the iPhone has been unlocked once since it was turned on. Before, they were readable only while it was unlocked. The Lightning key is still stored only on an iPhone with a passcode, but iOS can't also remove it when the passcode is removed later, as it does otherwise; turning notifications off then removes it, and Lightning needs pairing again. The difference matters only to someone who can run code on the iPhone while it's locked, such as through a flaw in iOS: they could read those two secrets without the passcode. Neither can sign a Bitcoin transaction: seed words stay behind Face ID or the passcode as before. The Lightning key can spend the Lightning node's money, which is why it's included here. Turning notifications off stores both as before.

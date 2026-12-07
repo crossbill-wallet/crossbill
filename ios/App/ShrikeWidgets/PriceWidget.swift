@@ -1,14 +1,14 @@
 import SwiftUI
 import WidgetKit
 
-/// The XBT price Crossbill last got from Neoxa Exchange, through Tor, with the day's change and chart.
+/// The XBT price Crossbill last got from xbt.live, through Tor, with the day's change and chart.
 struct PriceWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "ShrikePrice", provider: ShrikeProvider()) { entry in
             PriceWidgetView(entry: entry)
         }
         .configurationDisplayName("XBT price")
-        .description("The last price Crossbill got from Neoxa Exchange through Tor. It changes when you open Crossbill.")
+        .description("The last price Crossbill got from xbt.live through Tor. It changes when you open Crossbill.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
     }
 }
@@ -84,7 +84,7 @@ struct PriceWidgetView: View {
     private func header(_ palette: Palette, birdSize: CGFloat) -> some View {
         HStack(alignment: .center, spacing: 6) {
             Text("XBT").font(.system(size: 13, weight: .bold)).foregroundStyle(palette.text)
-            Text("USDC").font(.system(size: 13)).foregroundStyle(palette.dim)
+            Text("USD").font(.system(size: 13)).foregroundStyle(palette.dim)
             Spacer(minLength: 4)
             if renderingMode == .fullColor {
                 Bird(size: birdSize)
@@ -121,7 +121,7 @@ struct PriceWidgetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("XBT").font(.system(size: 13, weight: .bold)).foregroundStyle(palette.text)
-                        Text("USDC").font(.system(size: 13)).foregroundStyle(palette.dim)
+                        Text("USD").font(.system(size: 13)).foregroundStyle(palette.dim)
                     }
                     Text(price.price)
                         .font(.system(size: 30, weight: .semibold).monospacedDigit())
@@ -135,7 +135,7 @@ struct PriceWidgetView: View {
                     if renderingMode == .fullColor {
                         Bird(size: 26)
                     }
-                    Text("Neoxa Exchange").font(.system(size: 11)).foregroundStyle(palette.dim)
+                    Text("Data: xbt.live").font(.system(size: 11)).foregroundStyle(palette.dim)
                     Text(Freshness.label(price.date, now: entry.date)).font(.system(size: 11)).foregroundStyle(palette.dim)
                 }
             }

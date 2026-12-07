@@ -37,7 +37,7 @@ import {
 import { buildTransaction, BuildError, type Coin, type DraftTransaction, type Payment } from '../core/txbuilder';
 import { formatAmount, unitLabel, type Unit } from '../core/units';
 import { fromHex, toHex } from '../core/bytes';
-import { candlesUrl, parseCandles, parseTicker, tickerUrl, CHART_RANGES, PriceError, PRICE_MAX_AGE_MS, type Candle, type CandleInterval, type Ticker } from '../core/price';
+import { changeAcross, parseSeries, parseTicker, seriesUrl, tickerUrl, CHART_RANGES, PriceError, PRICE_MAX_AGE_MS, type Candle, type Ticker } from '../core/price';
 import {
   decodeSecret,
   hashRecoveryCode,
@@ -60,6 +60,7 @@ import { serverInfo } from './server-api';
 import { isServer } from './target';
 import { readJson, removeJson, writeJson } from './storage';
 import { LightningController } from './lightning';
+import { MiningController } from './mining';
 import { DEFAULT_NOTIFY, Notifier, type NotifySettings } from './notify';
 import {
   buildWidgetSnapshot,
@@ -91,7 +92,7 @@ export interface Settings {
   font: FontId;
   /** The most skins past the first a confirmed mainnet balance has opened. Never goes down. */
   skinTier: number;
-  /** Whether the app asks Neoxa Exchange for the XBT price at all, and whether it asks through Tor. */
+  /** Whether the app asks xbt.live for the XBT price at all, and whether it asks through Tor. */
   prices: boolean;
   pricesOverTor: boolean;
   /**
@@ -441,6 +442,18 @@ export class AppModel {
     readableInBackground: () => this.settings.notify.on,
   });
 
+  /** The Mining tab, through the person's own KD Box Dashboard (mining.ts) */
+  readonly mining: MiningController = new MiningController({
+    // On StartOS the Crossbill server carries the request: inside the Start9 to the dashboard, or its onion through Tor
+    torAvailable: () => this.torAvailable || isServer,
+    ensureTor: async () => {
+      if (!isNative) return;
+      await this.readyTorForPrice(false, () => undefined);
+    },
+    inDecoy: () => this.decoy != null,
+    changed: () => this.emit(),
+  });
+
   /** Notifications for confirmations and Lightning payments, from background checks (notify.ts) */
   private readonly notifier = new Notifier(
     () => this.settings.notify,
@@ -509,6 +522,7 @@ export class AppModel {
     await this.syncPinFlag(s == null && savedConfigs == null);
     this.restoreWaiting = (await readJson<BackupWallet[]>(RESTORE_FILE)) ?? [];
     await this.lightning.init();
+    await this.mining.init();
     this.widgetLast = await readJson<WidgetSnapshot>(WIDGETS_FILE);
     this.widgetJson = this.widgetLast ? JSON.stringify(this.widgetLast) : '';
     const day = this.widgetLast?.price;
@@ -1665,9 +1679,9 @@ export class AppModel {
   }
 
   /**
-   * Gets the XBT/USDC price, unless the last answer is under a minute old (or `force`). Through Tor it goes step
+   * Gets the XBT price in US dollars, unless the last answer is under a minute old (or `force`). Through Tor it goes step
    * by step, so the Market tab can show where it is: check Tor on the phone (and reopen what iOS took back),
-   * wait for a route, ask Neoxa Exchange. A failed try is followed by up to two more, each on a new route.
+   * wait for a route, ask xbt.live. A failed try is followed by up to two more, each on a new route.
    * Routine refreshes stay quiet; the steps show when there's no price yet, after a failure, or with `show`.
    * `direct` asks once without Tor, when the person chooses to.
    */
@@ -1699,7 +1713,7 @@ export class AppModel {
             { id: 'route' as const, label: 'Open a route through Tor', status: 'pending' as const },
           ]
         : []),
-      { id: 'ask', label: viaTor ? 'Ask Neoxa Exchange for the price' : 'Ask Neoxa Exchange, without Tor', status: 'pending' },
+      { id: 'ask', label: viaTor ? 'Ask xbt.live for the price' : 'Ask xbt.live, without Tor', status: 'pending' },
     ];
     const show = !!how.show || !!how.direct || !this.price.ticker || this.price.problem != null;
     this.price = { ...this.price, loading: true, steps: fresh(), showSteps: show, attempt: 1, viaTor };
@@ -1734,12 +1748,14 @@ export class AppModel {
         current = 'ask';
         step('ask', 'active');
         const res = await ShrikeNative.httpRequest({ url: tickerUrl(), method: 'GET', headers: { Accept: 'application/json' }, body: '', timeoutMs: t.askTimeout, useTor: viaTor });
-        const ticker = parseTicker(res.body, res.status);
+        const ticker = this.withDayChange(parseTicker(res.body, res.status));
         step('ask', 'done');
         this.price = { ...this.price, ticker, at: Date.now(), error: null, problem: null, loading: false, failures: 0 };
         this.emit();
         if (this.price.showSteps) await sleep(t.settle);
         this.price = { ...this.price, steps: null, showSteps: false };
+        // xbt.live doesn't always give a 24-hour change: the day's chart supplies it
+        if (ticker.changePercent == null) void this.loadChart('1d').catch(() => undefined);
         return;
       } catch (e) {
         lastError = e;
@@ -1825,7 +1841,7 @@ export class AppModel {
       const blocked = /HTTP (403|429|503)/.test(e.message);
       return {
         kind: 'site',
-        title: blocked ? 'Neoxa Exchange turned the request away' : 'Neoxa Exchange didn’t send a price',
+        title: blocked ? 'xbt.live turned the request away' : 'xbt.live didn’t send a price',
         short: blocked ? `Turned away (${/HTTP \d+/.exec(e.message)?.[0] ?? 'refused'})` : 'No price in the answer',
         detail: blocked && viaTor ? 'Some sites turn away requests that come through Tor. Try again later, or get the price once without Tor.' : e.message,
         canGoDirect: viaTor,
@@ -1839,34 +1855,49 @@ export class AppModel {
     if (kind === 'timeout') {
       return {
         kind: 'route',
-        title: 'Neoxa Exchange didn’t answer in time',
+        title: 'xbt.live didn’t answer in time',
         short: 'No answer in time',
-        detail: viaTor ? 'Three routes through Tor in a row were too slow. The Tor network or the exchange may be busy.' : 'The exchange may be busy or down.',
+        detail: viaTor ? 'Three routes through Tor in a row were too slow. The Tor network or xbt.live may be busy.' : 'xbt.live may be busy or down.',
         canGoDirect: viaTor,
         technical,
       };
     }
     return {
       kind: viaTor ? 'route' : 'other',
-      title: viaTor ? 'Couldn’t reach Neoxa Exchange through Tor' : 'Couldn’t reach Neoxa Exchange',
+      title: viaTor ? 'Couldn’t reach xbt.live through Tor' : 'Couldn’t reach xbt.live',
       short: viaTor ? 'This route didn’t get through' : 'Didn’t get through',
       detail: viaTor
-        ? 'Tor on this iPhone is working, but three routes in a row couldn’t get through to the exchange. The exchange or the Tor network may be having trouble.'
-        : 'The exchange may be down, or this network may block it.',
+        ? 'Tor on this iPhone is working, but three routes in a row couldn’t get through to xbt.live. The site or the Tor network may be having trouble.'
+        : 'xbt.live may be down, or this network may block it.',
       canGoDirect: viaTor,
       technical,
     };
   }
 
-  async loadCandles(interval: CandleInterval, limit: number): Promise<Candle[]> {
-    const res = await this.publicGet(candlesUrl(interval, limit));
-    const candles = parseCandles(res.body, res.status);
-    // The Market tab's one-day chart is what the price widget draws too
-    if (interval === DAY_CHART.interval && limit === DAY_CHART.limit && candles.length >= 2) {
+  /** The price over one of the Market tab's ranges (CHART_RANGES), from xbt.live's price series. */
+  async loadChart(rangeId: string): Promise<Candle[]> {
+    const range = CHART_RANGES.find((r) => r.id === rangeId) ?? DAY_CHART;
+    const res = await this.publicGet(seriesUrl(range.period));
+    const candles = parseSeries(res.body, res.status, range.spanMs);
+    // The Market tab's one-day chart is what the price widget draws too, and gives the 24-hour change
+    if (range === DAY_CHART && candles.length >= 2) {
       this.dayChart = { closes: candles.map((c) => c.close), at: Date.now() };
+      const t = this.price.ticker;
+      if (t && t.changePercent == null) {
+        this.price = { ...this.price, ticker: this.withDayChange(t) };
+        this.emit();
+      }
       this.queueWidgets();
     }
     return candles;
+  }
+
+  /** A ticker with no 24-hour change of its own gets one from the day's chart, when that's under 15 minutes old. */
+  private withDayChange(t: Ticker): Ticker {
+    const day = this.dayChart;
+    if (t.changePercent != null || !day || day.closes.length < 2 || Date.now() - day.at > 15 * 60_000) return t;
+    const changePercent = changeAcross(day.closes.map((close, i) => ({ time: i, open: close, high: close, low: close, close, volume: 0 })), t.last);
+    return { ...t, changePercent, change: changePercent != null ? t.last - day.closes[0] : null };
   }
 
   /**
@@ -1886,7 +1917,7 @@ export class AppModel {
         return await ask();
       }
     } catch (e) {
-      throw new Error(`Couldn’t reach Neoxa Exchange${useTor ? ' through Tor' : ''}. ${e instanceof Error ? e.message : String(e)}`);
+      throw new Error(`Couldn’t reach xbt.live${useTor ? ' through Tor' : ''}. ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -1994,7 +2025,7 @@ export class AppModel {
     if (!this.settings.prices || !this.price.ticker || this.dayChartReq) return this.dayChartReq ?? Promise.resolve();
     if (!this.widgets.installed.some((w) => w.kind === PRICE_WIDGET && CHART_FAMILIES.has(w.family))) return Promise.resolve();
     if (this.dayChart && Date.now() - this.dayChart.at < WIDGET_CHART_MAX_AGE_MS) return Promise.resolve();
-    this.dayChartReq = this.loadCandles(DAY_CHART.interval, DAY_CHART.limit)
+    this.dayChartReq = this.loadChart(DAY_CHART.id)
       .then(() => undefined)
       .catch(() => undefined)
       .finally(() => {

@@ -58,6 +58,16 @@ const lf = createServer(async (req, res) => {
   res.end(out.body);
 });
 
+/** A pretend KD Box Dashboard: Crossbill's calls, with one key it accepts. */
+const kdSeen: Seen[] = [];
+const kd = createServer(async (req, res) => {
+  const body = await readAll(req);
+  kdSeen.push({ method: req.method ?? '', path: req.url ?? '', headers: req.headers, body });
+  const ok = req.headers.authorization === 'Bearer good-key';
+  res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
+  res.end(ok ? JSON.stringify({ version: '0.2.0', summary: { miners: 1, mining: 1 }, miners: [{ id: 'a1', name: 'KD Box 1', status: { state: 'mining', hash_now: 1543.2 } }] }) : JSON.stringify({ error: 'unpaired', code: 'unpaired' }));
+});
+
 /** A SOCKS5 proxy that sends every connection to the pretend Lightning Fork, and notes the names asked for. */
 const socksAsked: string[] = [];
 let lfPort = 0;
@@ -82,6 +92,7 @@ const socks: NetServer = createNetServer((c) => {
 
 let knotsPort = 0;
 let socksPort = 0;
+let kdPort = 0;
 const dirs: string[] = [];
 
 function config(dataDir: string, over: Partial<ServerConfig> = {}): ServerConfig {
@@ -93,6 +104,7 @@ function config(dataDir: string, over: Partial<ServerConfig> = {}): ServerConfig
     network: 'mainnet',
     rpc: { url: new URL(`http://127.0.0.1:${knotsPort}`), user: 'crossbill', password: 'node-secret', cookieFile: null, ca: null },
     lightning: { url: new URL(`http://127.0.0.1:${lfPort}`), ca: null, paymentsOverride: null },
+    mining: { url: new URL(`http://127.0.0.1:${kdPort}`) },
     tor: null,
     extraRpcMethods: [],
     version: 'test',
@@ -110,18 +122,21 @@ beforeAll(async () => {
   knotsPort = await listen(knots);
   lfPort = await listen(lf);
   socksPort = await listen(socks);
+  kdPort = await listen(kd);
 });
 
 afterAll(() => {
   knots.close();
   lf.close();
   socks.close();
+  kd.close();
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
 beforeEach(() => {
   knotsSeen.length = 0;
   lfSeen.length = 0;
+  kdSeen.length = 0;
   socksAsked.length = 0;
   node = new MockNode({ ownBridge: { ready: true, availableSat: 196_500 } });
 });
@@ -211,7 +226,7 @@ describe('signing in', () => {
     const s = await start({ tor: { host: '127.0.0.1', port: socksPort } });
     const p = await signedIn(s);
     const info = await (await p.api('info')).json();
-    expect(info).toEqual({ version: 'test', network: 'mainnet', node: { host: '127.0.0.1', port: knotsPort, tls: false }, tor: true, lightning: { reachable: true, payments: false } });
+    expect(info).toEqual({ version: 'test', network: 'mainnet', node: { host: '127.0.0.1', port: knotsPort, tls: false }, tor: true, lightning: { reachable: true, payments: false }, mining: { reachable: true } });
     expect(JSON.stringify(info)).not.toContain('node-secret');
     await s.close();
   });
@@ -503,17 +518,68 @@ describe('Lightning', () => {
   });
 });
 
+// ------------------------------------------------------------------------------------------- mining
+
+describe('the Mining tab', () => {
+  it('reaches the KD Box Dashboard inside StartOS, passing on only its key', async () => {
+    const s = await start();
+    const p = await signedIn(s);
+    const res = await p.relay({
+      kind: 'mining',
+      url: 'http://example.onion/api/mining/v1/status',
+      method: 'GET',
+      headers: { authorization: 'Bearer good-key', cookie: 'leak=1', 'x-other': 'no' },
+    });
+    const out = await res.json();
+    expect(out.status).toBe(200);
+    expect(JSON.parse(out.body).miners[0].name).toBe('KD Box 1');
+    expect(kdSeen[0].path).toBe('/api/mining/v1/status');
+    expect(kdSeen[0].headers.authorization).toBe('Bearer good-key');
+    expect(kdSeen[0].headers.cookie).toBeUndefined();
+    expect(kdSeen[0].headers['x-other']).toBeUndefined();
+    await s.close();
+  });
+
+  it('passes on the dashboard’s refusal of a key it no longer knows', async () => {
+    const s = await start();
+    const p = await signedIn(s);
+    const out = await (await p.relay({ kind: 'mining', url: 'http://kdbox-dashboard.startos/api/mining/v1/status', method: 'GET', headers: { authorization: 'Bearer old' } })).json();
+    expect(out.status).toBe(401);
+    await s.close();
+  });
+
+  it('allows the Mining tab’s calls only, never the rest of the dashboard', async () => {
+    const s = await start();
+    const p = await signedIn(s);
+    for (const path of ['/api/miners', '/api/remove', '/api/pair-code', '/api/mining/v1/../miners', '/login']) {
+      const res = await p.relay({ kind: 'mining', url: `http://example.onion${path}`, body: '{}' });
+      expect(res.status).toBe(403);
+    }
+    expect(kdSeen).toHaveLength(0);
+    await s.close();
+  });
+
+  it('says the dashboard isn’t reachable when it’s neither installed nor behind Tor', async () => {
+    const s = await start({ mining: { url: null } });
+    const p = await signedIn(s);
+    const res = await p.relay({ kind: 'mining', url: 'http://kdbox-dashboard.startos/api/mining/v1/status', method: 'GET' });
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.message).toMatch(/isn’t installed/);
+    await s.close();
+  });
+});
+
 // ------------------------------------------------------------------------------------------- the price
 
 describe('the price', () => {
-  it('asks Neoxa Exchange only, and through Tor only when the server has it', async () => {
+  it('asks xbt.live only, and through Tor only when the server has it', async () => {
     const s = await start();
     const p = await signedIn(s);
-    const elsewhere = await p.relay({ kind: 'price', method: 'GET', url: 'https://example.com/api/exchange/ticker/BTCB2_USDC' });
+    const elsewhere = await p.relay({ kind: 'price', method: 'GET', url: 'https://example.com/api/price' });
     expect(elsewhere.status).toBe(403);
-    const plain = await p.relay({ kind: 'price', method: 'GET', url: 'http://neoxa.exchange/api/exchange/ticker/BTCB2_USDC' });
+    const plain = await p.relay({ kind: 'price', method: 'GET', url: 'http://xbt.live/api/price' });
     expect(plain.status).toBe(403);
-    const tor = await p.relay({ kind: 'price', method: 'GET', url: 'https://neoxa.exchange/api/exchange/ticker/BTCB2_USDC', useTor: true });
+    const tor = await p.relay({ kind: 'price', method: 'GET', url: 'https://xbt.live/api/price', useTor: true });
     expect(tor.status).toBe(502);
     expect((await tor.json()).error.message).toMatch(/no Tor proxy/);
     await s.close();

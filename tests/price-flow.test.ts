@@ -22,7 +22,7 @@ const fake = vi.hoisted(() => {
     requests: [] as { url: string; useTor: boolean }[],
     repairs: [] as boolean[],
   };
-  const ticker = JSON.stringify({ success: true, ticker: { lastPrice: '570.25', changePercent: '-1.5' } });
+  const ticker = JSON.stringify({ price: '570.25', changePct: -1.5, priceSource: 'NonKYC XBT/USDT' });
   const native = {
     torStart: async () => undefined,
     torStatus: async () => ({ state: 'ready', progress: 100 }),
@@ -41,7 +41,7 @@ const fake = vi.hoisted(() => {
       state.requests.push({ url: req.url, useTor: req.useTor });
       if (req.useTor && !state.socks) throw new NativeError('Could not connect to the server. (-1004, 61)', 'refused');
       const next = state.outcomes.shift() ?? 'ok';
-      if (next === 'ok') return { status: 200, body: req.url.includes('ticker') ? ticker : '{"result":1,"error":null,"id":1}' };
+      if (next === 'ok') return { status: 200, body: req.url.includes('/api/price') ? ticker : '{"result":1,"error":null,"id":1}' };
       if (next === 'blocked') return { status: 403, body: '<html>Access denied</html>' };
       throw new NativeError(`Request failed (${next})`, next);
     },

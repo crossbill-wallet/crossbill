@@ -1,5 +1,18 @@
 # Changes
 
+## 0.6.0
+
+New:
+
+- **A Mining tab, where Contacts was.** It shows your Goldshell KD Box miners converted to BLAKE2b, through your own [KD Box Dashboard](https://github.com/crossbill-wallet/kdbox-dashboard) 0.2.0 or later: total hashrate, how many are mining, the hottest chip, and for each miner its hashrate, shares, temperatures, fans, uptime, pool and safety stops. Tap a miner to stop it, resume it, or clear a safety stop and restart it. Pair once by scanning the code from the dashboard's **Pair Crossbill** button. The iPhone reaches the dashboard's onion through Tor, from anywhere; Crossbill on StartOS reaches it inside the Start9 when both are installed there. The dashboard lists each paired app, with Remove to cut it off. Settings, Mining shows the pairing and unpairs.
+- **Mined, on the Wallet tab.** Coinbase rewards still maturing, such as a solo-mining payout, move out of Coins into their own list, nearest to spendable first, each with its confirmations and about how long it has left. While Mined is open, the balance at the top and the price line under it count those rewards alone, since they can't be spent yet. The list shows only while a wallet has rewards maturing; each one moves to Coins when it matures.
+
+Changed:
+
+- **The price comes from xbt.live.** Neoxa Exchange reported a breach on 29 November and closed deposits, and its XBT market has stopped trading. Crossbill now asks [xbt.live](https://xbt.live/), which follows every market trading XBT and gives one headline price in US dollars, from the market it trusts most at the time (NonKYC's XBT/USDT for now). The Market tab names that market, shows "Data: xbt.live" with a link, and charts a day, a week, a month, three months or a year; the one-hour chart is gone, as xbt.live's history isn't that fine. When xbt.live gives no 24-hour change, Crossbill works it out from the day's chart. Still read only, through Tor when the node is, and only the price is asked for. The widgets say "Data: xbt.live" and show the price in USD.
+- **Contacts moved to Settings,** the second row, under Wallets. Saved addresses, Saved on the Send screen and the offer to save a new address after sending are unchanged.
+- Crossbill 0.6.0 for iPhone is build 11. This release also carries the 0.5.1 iPhone build's changes (build 10), which hadn't reached main.
+
 ## 0.5.1
 
 New:
@@ -9,6 +22,7 @@ New:
 Fixed:
 
 - **Coinbase rewards mature on the node's schedule.** A reward mined at block 979919 or later, such as a mining payout to a Crossbill address, needs 25920 confirmations (about 180 days) before it can be spent, as Knots 29.4.3 and later enforce it. The app had used 6480 for every reward, so these showed as spendable about 135 days early, and the node refused to send them. Rewards from earlier blocks are unchanged at 6480. After RDTS expires in September 2027 the rule for newly mined rewards changes again, and the app will need an update before then.
+- **The iPhone app gets the coinbase fix too.** Crossbill 0.5.1 for iPhone (build 10) shares that code, so the Wallet tab's still-maturing amount, the Maturing label in Coins and the coins Send won't spend all follow the same schedule.
 - Crossbill on StartOS said "this iPhone" and "this phone" where it means the server: adding a Krux, Lightning pairing and unpairing, backups, contacts, removing a wallet and the price's connection notes. Its Lightning payments and two-factor screens no longer mention Face ID, and two-factor says what it guards on the server: the page checks the code, so the password is what keeps others out.
 - On StartOS, a transaction link to an onion block explorer opens as an onion address, for Tor Browser, instead of an Onion Browser link.
 

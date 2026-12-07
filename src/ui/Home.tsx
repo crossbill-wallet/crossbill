@@ -2,11 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { isOptedIn } from '../core/replay';
 import { formatAmount, unitLabel } from '../core/units';
 import { formatPrice, formatUsd } from '../core/price';
+import { coinbaseMaturityAt } from '../core/network';
 import { SKINS } from '../app/look';
 import type { WalletRuntime } from '../app/model';
 import { Address, Amount, Chevron, Sheet, Snowflake, shortAddress, useApp, useMoney, useNav, Field } from './kit';
 
-type Tab = 'activity' | 'coins' | 'addresses';
+type Tab = 'activity' | 'coins' | 'mined' | 'addresses';
+
+const TAB_NAMES: Record<Tab, string> = { activity: 'Activity', coins: 'Coins', mined: 'Mined', addresses: 'Addresses' };
+
+/** About how long until a mined coin is spendable: ten minutes a block. */
+function untilMature(blocks: number): string {
+  if (blocks <= 0) return 'spendable at the next block';
+  const hours = (blocks * 10) / 60;
+  if (hours < 1) return `spendable in about ${blocks * 10} minutes`;
+  if (hours < 48) return `spendable in about ${Math.round(hours)} hour${Math.round(hours) === 1 ? '' : 's'}`;
+  return `spendable in about ${Math.round(hours / 24)} days`;
+}
 
 /** The list last looked at, so coming back from a transaction or a send lands on the same one. */
 let lastTab: Tab = 'activity';
@@ -15,13 +27,18 @@ export function Home() {
   const app = useApp();
   const nav = useNav();
   const w = app.active!;
-  const [tab, setTabState] = useState<Tab>(lastTab);
+  const [chosen, setTabState] = useState<Tab>(lastTab);
   const setTab = (t: Tab) => {
     lastTab = t;
     setTabState(t);
   };
   const [switcher, setSwitcher] = useState(false);
   const snap = w.snapshot;
+  // Mined shows only while the wallet has coins still maturing. When the last one matures it goes, and Coins shows
+  const hasMined = (snap?.utxos ?? []).some((u) => u.immature);
+  const tabs: Tab[] = hasMined ? ['activity', 'coins', 'mined', 'addresses'] : ['activity', 'coins', 'addresses'];
+  const tab: Tab = chosen === 'mined' && !hasMined ? 'coins' : chosen;
+  const mined = tab === 'mined';
   const unit = app.settings.unit;
   const on = isOptedIn(app.replayDecision());
   // Dollars or coins, here and in the lists below; the price stays under a minute old while dollars show
@@ -30,15 +47,18 @@ export function Home() {
   const ticker = money.ticker;
 
   const bal = snap?.balance ?? { confirmed: 0, unconfirmed: 0, immature: 0 };
+  // On Mined, the balance and the lines under it count the maturing coins alone, which can't be spent yet
+  const shown = mined ? bal.immature : bal.confirmed;
   const sub: string[] = [];
   if (usd) {
     if (ticker) sub.push(`At ${formatPrice(ticker.last)} per XBT${app.settings.network !== 'mainnet' ? ', the mainnet price' : ''}`);
     else sub.push(app.price.loading ? 'Getting the XBT price' : app.price.error ? 'Price unavailable, see Market. Tap to show coins' : 'Getting the XBT price');
-    if (ticker && bal.unconfirmed) sub.push(`${bal.unconfirmed > 0 ? '+' : '-'}${formatUsd(Math.abs(bal.unconfirmed), ticker.last)} unconfirmed`);
-  } else {
+    if (!mined && ticker && bal.unconfirmed) sub.push(`${bal.unconfirmed > 0 ? '+' : '-'}${formatUsd(Math.abs(bal.unconfirmed), ticker.last)} unconfirmed`);
+  } else if (!mined) {
     if (bal.unconfirmed) sub.push(`${formatAmount(bal.unconfirmed, unit, { sign: true })} ${unitLabel(unit)} unconfirmed`);
-    if (bal.immature) sub.push(`${formatAmount(bal.immature, unit)} ${unitLabel(unit)} still maturing`);
+    if (bal.immature) sub.push(`${formatAmount(bal.immature, unit)} ${unitLabel(unit)} mined, still maturing`);
   }
+  if (mined) sub.unshift('Mined, still maturing');
   const fresh = app.newSkin ? SKINS.find((s) => s.id === app.newSkin) : undefined;
 
   return (
@@ -55,9 +75,9 @@ export function Home() {
         <button
           className={`balance${usd ? ' usd' : ''}`}
           onClick={money.toggle}
-          aria-label={usd ? 'Balance in US dollars. Tap to show it in coins' : `Balance in ${unitLabel(unit)}${app.settings.prices ? '. Tap to show it in US dollars' : ''}`}
+          aria-label={`${mined ? 'Mined coins still maturing' : 'Balance'} in ${usd ? 'US dollars. Tap to show it in coins' : `${unitLabel(unit)}${app.settings.prices ? '. Tap to show it in US dollars' : ''}`}`}
         >
-          {usd ? (ticker ? formatUsd(bal.confirmed, ticker.last) : '$ ...') : formatAmount(bal.confirmed, unit)}
+          {usd ? (ticker ? formatUsd(shown, ticker.last) : '$ ...') : formatAmount(shown, unit)}
           <small>{usd ? 'USD' : unitLabel(unit)}</small>
         </button>
         <div className="sub">{sub.join(', ') || (snap ? ' ' : 'Not synced yet')}</div>
@@ -95,9 +115,9 @@ export function Home() {
       )}
 
       <nav className="tabs" role="tablist">
-        {(['activity', 'coins', 'addresses'] as Tab[]).map((t) => (
+        {tabs.map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
-            {t === 'activity' ? 'Activity' : t === 'coins' ? 'Coins' : 'Addresses'}
+            {TAB_NAMES[t]}
           </button>
         ))}
       </nav>
@@ -110,6 +130,7 @@ export function Home() {
 
       {tab === 'activity' && <Activity w={w} />}
       {tab === 'coins' && <Coins w={w} />}
+      {tab === 'mined' && <Coins w={w} mined />}
       {tab === 'addresses' && <Addresses w={w} />}
 
       {switcher && (
@@ -301,15 +322,29 @@ function Activity({ w }: { w: WalletRuntime }) {
   );
 }
 
-function Coins({ w }: { w: WalletRuntime }) {
+/**
+ * The wallet's coins, one per output. Coins lists what's live; Mined lists coinbase rewards still maturing, nearest
+ * to spendable first, which don't count toward the balance until they are.
+ */
+function Coins({ w, mined = false }: { w: WalletRuntime; mined?: boolean }) {
   const app = useApp();
   const nav = useNav();
   const [open, setOpen] = useState<string | null>(null);
   const money = useMoney();
-  const coins = app.coins(w).sort((a, b) => b.value - a.value);
-  const activation = app.net.blake2bHeight;
+  const net = app.net;
+  const left = (c: { height: number | null; confirmations: number }) => coinbaseMaturityAt(net, c.height) - c.confirmations;
+  const coins = app
+    .coins(w)
+    .filter((c) => c.immature === mined)
+    .sort((a, b) => (mined ? left(a) - left(b) : 0) || b.value - a.value);
+  const activation = net.blake2bHeight;
   if (!coins.length) {
-    return (
+    return mined ? (
+      <div className="empty">
+        <strong>Nothing maturing</strong>
+        Mining rewards wait here until the network lets them be spent, then move to Coins.
+      </div>
+    ) : (
       <div className="empty">
         <strong>No coins</strong>
         Coins this wallet can spend are listed here, one per output.
@@ -336,7 +371,13 @@ function Coins({ w }: { w: WalletRuntime }) {
                     {c.immature && <span className="pill">Maturing</span>}
                     {preFork && <span className="pill ember">Pre-fork</span>}
                   </div>
-                  <div className="meta">{c.height == null ? 'Unconfirmed' : `${c.confirmations.toLocaleString('en-US')} confirmation${c.confirmations === 1 ? '' : 's'}`}</div>
+                  <div className="meta">
+                    {c.height == null
+                      ? 'Unconfirmed'
+                      : mined
+                        ? `${c.confirmations.toLocaleString('en-US')} of ${coinbaseMaturityAt(net, c.height).toLocaleString('en-US')} confirmations, ${untilMature(left(c))}`
+                        : `${c.confirmations.toLocaleString('en-US')} confirmation${c.confirmations === 1 ? '' : 's'}`}
+                  </div>
                 </div>
                 <div className="amt">{money.text(c.value)}</div>
               </button>
@@ -345,7 +386,9 @@ function Coins({ w }: { w: WalletRuntime }) {
         })}
       </ul>
       <p className="note" style={{ padding: '14px var(--pad)' }}>
-        Pre-fork coins also exist on the SHA256d chain until you spend them with a replay-protected signature. Sending them to yourself separates them.
+        {mined
+          ? 'Mining rewards can be spent once they have enough confirmations. Until then they are left out of your balance and of sends, and the total above counts them alone. Each moves to Coins when it matures.'
+          : 'Pre-fork coins also exist on the SHA256d chain until you spend them with a replay-protected signature. Sending them to yourself separates them.'}
       </p>
       {sel && <CoinSheet w={w} coin={sel} onClose={() => setOpen(null)} onSpend={() => nav.push({ name: 'send', coins: [`${sel.txid}:${sel.vout}`] })} />}
     </>
@@ -362,6 +405,12 @@ function CoinSheet({ w, coin, onClose, onSpend }: { w: WalletRuntime; coin: Retu
       <div className="big-amount">
         <Amount sats={coin.value} unit={app.settings.unit} />
       </div>
+      {coin.immature && coin.height != null && (
+        <p className="note" style={{ textAlign: 'center' }}>
+          Mined, still maturing: {coin.confirmations.toLocaleString('en-US')} of {coinbaseMaturityAt(app.net, coin.height).toLocaleString('en-US')} confirmations,{' '}
+          {untilMature(coinbaseMaturityAt(app.net, coin.height) - coin.confirmations)}.
+        </p>
+      )}
       {coin.frozen && (
         <div className="ice-note">
           <Snowflake size={16} /> Frozen. Sends leave this coin alone until you unfreeze it.

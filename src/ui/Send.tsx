@@ -285,7 +285,7 @@ export function Send({ address, amount, label, coins }: { address?: string; amou
         <Sheet title="Saved addresses" onClose={() => setToSavedFor(null)}>
           {saved.length === 0 ? (
             <p className="note" style={{ marginTop: 0 }}>
-              Nothing saved yet. Add addresses on the Contacts tab, or save one after you send to it.
+              Nothing saved yet. Add addresses in Settings, Contacts, or save one after you send to it.
             </p>
           ) : (
             saved.map((c) => (
