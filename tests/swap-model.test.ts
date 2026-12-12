@@ -1,0 +1,322 @@
+// Swap on DEX's controller (src/app/swap.ts) against a pretend BasicSwap (tools/bsx-mock): pairing and what it
+// keeps, where requests may go, reading, the node's lock, the duress session, the app locking, and the place and
+// typed values that are kept in memory while the person is away on another tab.
+
+import { describe, expect, it } from 'vitest';
+import { BSX_COOKIE, type BsxHttpRequest } from '../src/core/basicswap';
+import { SWAP_FILE, SWAP_PASSWORD_KEY, SwapController, type SwapHost } from '../src/app/swap';
+import { MockBasicSwap } from '../tools/bsx-mock/mock';
+
+const ONION = `https://${'a'.repeat(56)}.onion`;
+
+function setup(o: { node?: ConstructorParameters<typeof MockBasicSwap>[0]; server?: boolean; tor?: boolean } = {}) {
+  const node = new MockBasicSwap(o.node);
+  const world = {
+    vault: new Map<string, string>(),
+    files: new Map<string, unknown>(),
+    sent: [] as { req: BsxHttpRequest; tor: boolean }[],
+    torStarts: 0,
+    decoy: false,
+    changes: 0,
+    /** The node can't be reached at all */
+    down: false,
+    now: 1_797_000_000_000,
+  };
+  const host: SwapHost = {
+    http: async (req, tor) => {
+      world.sent.push({ req, tor });
+      if (world.down) throw new Error('The request timed out.');
+      const u = new URL(req.url);
+      return node.handle({ method: req.method, path: u.pathname + u.search, headers: req.headers, body: req.body });
+    },
+    vaultGet: async (key) => world.vault.get(key) ?? null,
+    vaultSet: async (key, value) => void world.vault.set(key, value),
+    vaultDelete: async (key) => void world.vault.delete(key),
+    readJson: async <T>(name: string) => (world.files.get(name) as T | undefined) ?? null,
+    writeJson: async (name, value) => void world.files.set(name, JSON.parse(JSON.stringify(value))),
+    removeJson: async (name) => void world.files.delete(name),
+    torAvailable: () => o.tor ?? true,
+    ensureTor: async () => void world.torStarts++,
+    viaServer: () => o.server ?? false,
+    inDecoy: () => world.decoy,
+    changed: () => void world.changes++,
+    now: () => world.now,
+  };
+  return { node, world, host, swap: new SwapController(host) };
+}
+
+async function paired(o: Parameters<typeof setup>[0] = {}) {
+  const s = setup(o);
+  await s.swap.pair(ONION, 'website-password');
+  await s.swap.refresh();
+  return s;
+}
+
+describe('pairing', () => {
+  it('signs in before keeping anything, then keeps the address in a file and the password in the Keychain', async () => {
+    const { swap, world } = await paired();
+    expect(swap.paired).toBe(true);
+    expect(world.files.get(SWAP_FILE)).toEqual({ base: ONION, pairedAt: world.now });
+    expect(world.vault.get(SWAP_PASSWORD_KEY)).toBe('website-password');
+    expect(JSON.stringify(world.files.get(SWAP_FILE))).not.toContain('website-password');
+    expect(swap.state.coins.find((c) => c.shown === 'XBT')?.id).toBe(22);
+  });
+
+  it('keeps nothing when the password is wrong', async () => {
+    const { swap, world } = setup();
+    await expect(swap.pair(ONION, 'wrong')).rejects.toThrow('didn’t take that password');
+    expect(swap.paired).toBe(false);
+    expect(world.files.size).toBe(0);
+    expect(world.vault.size).toBe(0);
+  });
+
+  it('keeps nothing when the node can’t be reached', async () => {
+    const { swap, world } = setup();
+    world.down = true;
+    await expect(swap.pair(ONION, 'website-password')).rejects.toThrow(/Can’t reach your BasicSwap/);
+    expect(world.files.size).toBe(0);
+    expect(world.vault.size).toBe(0);
+  });
+
+  it('asks for the onion address on the iPhone, and sends nothing to any other', async () => {
+    const { swap, world } = setup();
+    await expect(swap.pair('https://my-server.local', 'website-password')).rejects.toThrow(/ending in \.onion/);
+    await expect(swap.pair('not an address', 'website-password')).rejects.toThrow('That isn’t a BasicSwap address');
+    await expect(swap.pair(ONION, '')).rejects.toThrow('website password');
+    expect(world.sent).toHaveLength(0);
+  });
+
+  it('sends every request to an onion through Tor, with Tor made ready first', async () => {
+    const { world } = await paired();
+    expect(world.sent.length).toBeGreaterThan(3);
+    expect(world.sent.every((s) => s.tor && s.req.url.startsWith(ONION))).toBe(true);
+    expect(world.torStarts).toBe(world.sent.length);
+  });
+
+  it('refuses an onion where there is no Tor', async () => {
+    const { swap, world } = setup({ tor: false });
+    await expect(swap.pair(ONION, 'website-password')).rejects.toThrow(/needs Tor/);
+    expect(world.sent).toHaveLength(0);
+  });
+
+  it('lets the StartOS server carry requests to any address, without Tor on this side', async () => {
+    const { swap, world } = setup({ server: true, tor: false });
+    await swap.pair('https://my-server.local', 'website-password');
+    await swap.refresh();
+    expect(swap.paired).toBe(true);
+    expect(world.sent.every((s) => !s.tor)).toBe(true);
+    expect(world.torStarts).toBe(0);
+  });
+
+  it('comes back paired after a restart, reading the password from the Keychain only when it is needed', async () => {
+    const first = await paired();
+    const again = new SwapController(first.host);
+    await again.init();
+    expect(again.paired).toBe(true);
+    first.world.sent.length = 0;
+    await again.refresh();
+    const login = first.world.sent.find((s) => s.req.url.endsWith('/json/login'))!;
+    expect(JSON.parse(login.req.body)).toEqual({ password: 'website-password' });
+    expect(again.state.balances).toHaveLength(6);
+  });
+
+  it('ignores a pairing file whose address isn’t one', async () => {
+    const { swap, world } = setup();
+    world.files.set(SWAP_FILE, { base: 'javascript:alert(1)', pairedAt: 1 });
+    await swap.init();
+    expect(swap.paired).toBe(false);
+  });
+
+  it('forgets everything on unpairing', async () => {
+    const { swap, world } = await paired();
+    swap.setDraft('buy.amount', '0.5');
+    await swap.unpair();
+    expect(swap.paired).toBe(false);
+    expect(world.files.size).toBe(0);
+    expect(world.vault.size).toBe(0);
+    expect(swap.draft('buy.amount')).toBe('');
+    expect(swap.state.balances).toHaveLength(0);
+  });
+});
+
+describe('reading', () => {
+  it('reads balances, prices, bids and the book for XBT paid with BTC', async () => {
+    const s = setup();
+    s.node.fund('BTC', '0.015');
+    const cheap = s.node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    s.node.addOffer('BTCB2', 'BTC', '0.5', '0.00394');
+    s.node.addOffer('BTCB2', 'XMR', '1', '1.1');
+    await s.swap.pair(ONION, 'website-password');
+    await s.swap.refresh();
+    const st = s.swap.state;
+    expect(st.walletsOpen).toBe(true);
+    expect(st.error).toBeNull();
+    expect(st.offers.map((o) => o.rate)).toEqual(['0.00382', '0.00394']);
+    expect(st.offers[0].id).toBe(cheap);
+    expect(st.balances.find((b) => b.ticker === 'BTC')?.balance).toBe('0.015');
+    expect(st.prices.BTCB2).toBe('184.2');
+    expect(st.updatedAt).toBe(s.world.now);
+    expect(s.swap.coin('Bitcoin Blake2b')?.shown).toBe('XBT');
+  });
+
+  it('reads another pair’s book when the pair changes', async () => {
+    const s = await paired();
+    s.node.addOffer('BTCB2', 'XMR', '1', '1.1');
+    await s.swap.setPair({ receive: 22, pay: 6 });
+    expect(s.swap.state.offers.map((o) => o.coinTo)).toEqual(['Monero']);
+    await s.swap.setPair({ receive: 22, pay: 22 });
+    expect(s.swap.state.pair).toEqual({ receive: 22, pay: 6 });
+  });
+
+  it('shares one reading between calls that overlap', async () => {
+    const s = await paired();
+    s.world.sent.length = 0;
+    await Promise.all([s.swap.refresh(), s.swap.refresh(), s.swap.refresh()]);
+    expect(s.world.sent.filter((x) => x.req.url.endsWith('/json/walletbalances'))).toHaveLength(1);
+  });
+
+  it('says in words why a reading failed, and keeps what it had', async () => {
+    const s = await paired();
+    s.world.down = true;
+    await s.swap.refresh();
+    expect(s.swap.state.error).toContain('Can’t reach your BasicSwap');
+    expect(s.swap.state.balances).toHaveLength(6);
+    expect(s.swap.state.needsPairing).toBeNull();
+    s.world.down = false;
+    await s.swap.refresh();
+    expect(s.swap.state.error).toBeNull();
+  });
+
+  it('asks for pairing again when the node’s password was changed', async () => {
+    const s = await paired();
+    s.node.password = 'rotated';
+    s.node.expireSessions();
+    await s.swap.refresh();
+    expect(s.swap.state.needsPairing).toContain('didn’t take that password');
+    expect(s.swap.paired).toBe(true);
+  });
+
+  it('reads one offer and one wallet', async () => {
+    const s = setup();
+    s.node.fund('BTC', '0.015');
+    const offer = s.node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    await s.swap.pair(ONION, 'website-password');
+    await s.swap.refresh();
+    expect((await s.swap.offer(offer))?.amountFrom).toBe('0.25');
+    expect((await s.swap.wallet('BTC')).depositAddress).toBe('pretend-btc-address');
+  });
+});
+
+describe('the node’s lock', () => {
+  it('shows closed wallets as closed, with balances still read and no error', async () => {
+    const s = await paired({ node: { locked: true } });
+    expect(s.swap.state.walletsOpen).toBe(false);
+    expect(s.swap.state.error).toBeNull();
+    expect(s.swap.state.balances).toHaveLength(6);
+    expect(s.swap.state.offers).toHaveLength(0);
+  });
+
+  it('opens them with the password it already holds on the StartOS package', async () => {
+    const s = await paired({ node: { locked: true } });
+    s.node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    expect(await s.swap.openWallets()).toBe(true);
+    await s.swap.refresh();
+    expect(s.swap.state.walletsOpen).toBe(true);
+    expect(s.swap.state.offers).toHaveLength(1);
+  });
+
+  it('says when this BasicSwap wants its wallet password instead, and opens with that', async () => {
+    const s = await paired({ node: { locked: true, startosSignIn: false } });
+    expect(await s.swap.openWallets()).toBe(false);
+    expect(s.swap.state.walletsOpen).toBe(false);
+    await expect(s.swap.openWalletsWith('wrong')).rejects.toThrow('Invalid password');
+    await s.swap.openWalletsWith('wallet-password');
+    expect(s.swap.state.walletsOpen).toBe(true);
+  });
+});
+
+describe('a duress session', () => {
+  it('shows nothing paired, reads nothing and pairs nothing', async () => {
+    const s = await paired();
+    s.world.decoy = true;
+    s.world.sent.length = 0;
+    expect(s.swap.paired).toBe(false);
+    await s.swap.refresh();
+    await expect(s.swap.wallet('BTC')).rejects.toThrow('isn’t paired');
+    await expect(s.swap.pair(ONION, 'website-password')).rejects.toThrow('isn’t available right now');
+    expect(s.world.sent).toHaveLength(0);
+  });
+});
+
+describe('when the app locks', () => {
+  it('drops the session and the password from memory, and signs in afresh afterwards', async () => {
+    const s = await paired();
+    s.swap.forgetSession();
+    s.world.sent.length = 0;
+    await s.swap.refresh();
+    expect(s.world.sent[0].req.url.endsWith('/json/login')).toBe(true);
+    expect(s.world.sent.slice(1).every((x) => x.req.headers.Cookie?.startsWith(`${BSX_COOKIE}=`))).toBe(true);
+    expect(s.swap.paired).toBe(true);
+  });
+
+  it('forgets the place and what was typed', async () => {
+    const s = await paired();
+    s.swap.setSection('wallets');
+    s.swap.open({ screen: 'wallet', ticker: 'BTCB2' });
+    s.swap.setDraft('withdraw.address', 'bc1qexample');
+    s.swap.forgetSession();
+    expect(s.swap.place).toEqual({ screen: 'home' });
+    expect(s.swap.state.section).toBe('buy');
+    expect(s.swap.draft('withdraw.address')).toBe('');
+  });
+});
+
+describe('the place kept while away', () => {
+  it('opens screens over home and closes back to it', async () => {
+    const { swap } = await paired();
+    expect(swap.place).toEqual({ screen: 'home' });
+    swap.setSection('activity');
+    swap.open({ screen: 'bid', id: 'ab'.repeat(28) });
+    expect(swap.place).toEqual({ screen: 'bid', id: 'ab'.repeat(28) });
+    expect(swap.back()).toBe(true);
+    expect(swap.place).toEqual({ screen: 'home' });
+    expect(swap.state.section).toBe('activity');
+    expect(swap.back()).toBe(false);
+  });
+
+  it('puts the box up for every way out, and does nothing until it is answered', async () => {
+    const { swap } = await paired();
+    swap.setSection('wallets');
+    swap.open({ screen: 'wallet', ticker: 'BTCB2' });
+    swap.setDraft('withdraw.amount', '0.25');
+    swap.askToLeave('home');
+    expect(swap.state.leaving).toBe('home');
+    expect(swap.place).toEqual({ screen: 'wallet', ticker: 'BTCB2' });
+    swap.stay();
+    expect(swap.state.leaving).toBeNull();
+    expect(swap.leave()).toBeNull();
+  });
+
+  it('keeps the screen and what was typed when the person leaves and comes back', async () => {
+    const { swap } = await paired();
+    swap.setSection('wallets');
+    swap.open({ screen: 'wallet', ticker: 'BTCB2' });
+    swap.setDraft('withdraw.address', 'bc1qexample');
+    swap.setDraft('withdraw.amount', '0.25');
+    swap.askToLeave('home');
+    expect(swap.leave()).toBe('home');
+    expect(swap.state.leaving).toBeNull();
+    // Away on the Wallet tab, then back through "Swap on DEX"
+    expect(swap.place).toEqual({ screen: 'wallet', ticker: 'BTCB2' });
+    expect(swap.state.section).toBe('wallets');
+    expect(swap.draft('withdraw.address')).toBe('bc1qexample');
+    expect(swap.draft('withdraw.amount')).toBe('0.25');
+  });
+
+  it('forgets a typed value that was cleared', async () => {
+    const { swap } = await paired();
+    swap.setDraft('buy.amount', '0.5');
+    swap.setDraft('buy.amount', '');
+    expect(swap.draft('buy.amount')).toBe('');
+  });
+});

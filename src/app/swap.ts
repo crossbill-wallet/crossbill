@@ -1,0 +1,422 @@
+// Swap on DEX: the person's own BasicSwap (src/core/basicswap.ts), opened from the Market tab. Crossbill pairs
+// with it by its address and website password, keeps the password in the Keychain (the server's vault on StartOS),
+// and from then on asks the node for its order book, its bids and its wallets. The node holds the keys and runs
+// the swaps; nothing here does.
+//
+// BasicSwap has one password and no narrower key, so this password can do all that BasicSwap's own page can.
+// It is read from the Keychain only to sign in, and it is forgotten in memory whenever the app locks.
+//
+// This file also remembers where the person was in Swap on DEX and what they had typed, in memory only, so that
+// leaving for another tab and coming back returns to the same screen. That, too, is forgotten when the app locks.
+//
+// Everything the controller needs from the rest of the app comes through SwapHost, so the tests run it against a
+// pretend node (tools/bsx-mock) with no iPhone behind it.
+
+import {
+  BsxClient,
+  BsxError,
+  isOnionAddress,
+  parseBsxAddress,
+  type BsxBalance,
+  type BsxBid,
+  type BsxCoin,
+  type BsxHttpRequest,
+  type BsxHttpResponse,
+  type BsxOffer,
+  type BsxTimelineEntry,
+  type BsxWallet,
+} from '../core/basicswap';
+
+export const SWAP_FILE = 'swap.json';
+/** BasicSwap's website password, in the Keychain (in the server's vault on StartOS) */
+export const SWAP_PASSWORD_KEY = 'swap.password';
+
+/** Extra time a call gets through Tor, for its extra hops. */
+const TOR_SLACK_MS = 30_000;
+
+/** The node's numbers for the pair Swap on DEX opens on: buy XBT, pay with BTC. */
+export const SWAP_XBT = 22;
+export const SWAP_BTC = 2;
+
+/** What the app keeps about the paired BasicSwap. No secret: the password is in the Keychain. */
+export interface SwapLink {
+  /** Scheme and host, as parseBsxAddress gives it */
+  base: string;
+  pairedAt: number;
+}
+
+export type SwapSection = 'buy' | 'activity' | 'wallets';
+
+/** A screen of Swap on DEX. The first is always home; the rest are opened from it and closed back to it. */
+export type SwapPlace =
+  | { screen: 'home' }
+  | { screen: 'offers' }
+  | { screen: 'offer'; id: string }
+  | { screen: 'bid'; id: string }
+  | { screen: 'wallet'; ticker: string };
+
+export interface SwapPair {
+  /** The coin to receive, by the node's number for it */
+  receive: number;
+  /** The coin to pay */
+  pay: number;
+}
+
+export interface SwapState {
+  link: SwapLink | null;
+  coins: BsxCoin[];
+  balances: BsxBalance[];
+  /** US dollars for one coin, by the node's ticker */
+  prices: Record<string, string>;
+  pair: SwapPair;
+  /** The order book for `pair`, cheapest first */
+  offers: BsxOffer[];
+  /** The node's own bids and swaps, newest first */
+  bids: BsxBid[];
+  /** Whether the node's wallets are open. Null until the node has said. */
+  walletsOpen: boolean | null;
+  loading: boolean;
+  /** Why the last reading failed, in words */
+  error: string | null;
+  /** The node no longer takes the password this app holds: pairing again is the way out */
+  needsPairing: string | null;
+  /** unix ms of the last good reading */
+  updatedAt: number;
+  /** Home's section */
+  section: SwapSection;
+  /** The screens open, home first */
+  places: SwapPlace[];
+  /** Set while the "Leave Swap on DEX?" box is up: where the person was heading */
+  leaving: string | null;
+}
+
+/** What the controller needs from the rest of the app. */
+export interface SwapHost {
+  /** Sends one request and never follows a redirect; through Tor when `tor`. Throws when nothing came back. */
+  http(req: BsxHttpRequest, tor: boolean): Promise<BsxHttpResponse>;
+  vaultGet(key: string): Promise<string | null>;
+  vaultSet(key: string, value: string): Promise<void>;
+  vaultDelete(key: string): Promise<void>;
+  readJson<T>(name: string): Promise<T | null>;
+  writeJson(name: string, value: unknown): Promise<void>;
+  removeJson(name: string): Promise<void>;
+  /** The embedded Tor exists here: the iPhone app */
+  torAvailable(): boolean;
+  /** Starts Tor, or reopens what iOS took back while the app was suspended */
+  ensureTor(): Promise<void>;
+  /** Requests are carried by the Crossbill server, which reaches any address itself: the StartOS build */
+  viaServer(): boolean;
+  /** The duress PIN opened the app: Swap on DEX shows nothing paired in this session */
+  inDecoy(): boolean;
+  changed(): void;
+  now(): number;
+}
+
+/** A Swap on DEX error in words for the screens. */
+export function swapError(e: unknown): string {
+  if (e instanceof Error) {
+    if (/Tor is not connected/i.test(e.message)) return 'Tor isn’t connected yet. Try again in a moment.';
+    return e.message;
+  }
+  return String(e);
+}
+
+const HOME: SwapPlace = { screen: 'home' };
+
+function emptyState(): SwapState {
+  return {
+    link: null,
+    coins: [],
+    balances: [],
+    prices: {},
+    pair: { receive: SWAP_XBT, pay: SWAP_BTC },
+    offers: [],
+    bids: [],
+    walletsOpen: null,
+    loading: false,
+    error: null,
+    needsPairing: null,
+    updatedAt: 0,
+    section: 'buy',
+    places: [HOME],
+    leaving: null,
+  };
+}
+
+export class SwapController {
+  state: SwapState = emptyState();
+  private readonly host: SwapHost;
+  private client: BsxClient | null = null;
+  private refreshing: Promise<void> | null = null;
+  /** What the person typed and hasn't sent, by field. Memory only. */
+  private drafts = new Map<string, string>();
+
+  constructor(host: SwapHost) {
+    this.host = host;
+  }
+
+  get paired(): boolean {
+    return this.state.link != null && !this.host.inDecoy();
+  }
+
+  private set(patch: Partial<SwapState>): void {
+    this.state = { ...this.state, ...patch };
+    this.host.changed();
+  }
+
+  async init(): Promise<void> {
+    const link = await this.host.readJson<SwapLink>(SWAP_FILE);
+    this.state = { ...this.state, link: link && parseBsxAddress(link.base) === link.base ? link : null };
+  }
+
+  // ------------------------------------------------------------------------------------------- transport
+
+  /** The way requests to `base` travel: Tor for an onion on the iPhone, the server's own reach on StartOS. */
+  private transport(base: string): (req: BsxHttpRequest) => Promise<BsxHttpResponse> {
+    const tor = isOnionAddress(base) && !this.host.viaServer();
+    return async (req) => {
+      if (tor) {
+        if (!this.host.torAvailable()) throw new Error('BasicSwap’s onion address needs Tor, which runs in the iPhone app only.');
+        await this.host.ensureTor();
+      }
+      return this.host.http({ ...req, timeoutMs: req.timeoutMs + (tor ? TOR_SLACK_MS : 0) }, tor);
+    };
+  }
+
+  /**
+   * Whether this build can reach `base`. The iPhone reaches BasicSwap at its onion, where Tor vouches for the far
+   * end. A home address would need StartOS's own root certificate pinned first, which Swap on DEX doesn't do yet.
+   */
+  private reachable(base: string): string | null {
+    if (this.host.viaServer() || isOnionAddress(base)) return null;
+    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base) && !this.host.torAvailable()) return null;
+    return 'Use the Tor address StartOS shows for BasicSwap, the one ending in .onion. It works at home and away.';
+  }
+
+  /** The client for the paired node, with the password read from the Keychain the first time. */
+  private async linked(): Promise<BsxClient> {
+    const link = this.state.link;
+    if (!link || this.host.inDecoy()) throw new Error('Crossbill isn’t paired with a BasicSwap.');
+    if (this.client) return this.client;
+    let password: string | null;
+    try {
+      password = await this.host.vaultGet(SWAP_PASSWORD_KEY);
+    } catch {
+      throw new Error('Crossbill couldn’t read its BasicSwap password just now. Try again in a moment.');
+    }
+    if (!password) throw new BsxError(401, 'This app’s BasicSwap password is missing. Pair it again.', { badPassword: true });
+    this.client = new BsxClient(link.base, this.transport(link.base), password);
+    return this.client;
+  }
+
+  // ------------------------------------------------------------------------------------------- pairing
+
+  /** Reads an address as typed, scanned or pasted, or says what's wrong with it. */
+  readAddress(text: string): string {
+    const base = parseBsxAddress(text);
+    if (!base) throw new Error('That isn’t a BasicSwap address. In StartOS, open BasicSwap, then Interfaces, and copy the Tor address.');
+    const why = this.reachable(base);
+    if (why) throw new Error(why);
+    return base;
+  }
+
+  /**
+   * Pairs with the BasicSwap at `addressText`. The password is tried by signing in before anything is kept, so a
+   * wrong address or password leaves nothing behind.
+   */
+  async pair(addressText: string, password: string): Promise<void> {
+    if (this.host.inDecoy()) throw new Error('Swap on DEX isn’t available right now.');
+    const base = this.readAddress(addressText);
+    if (!password) throw new Error('Enter BasicSwap’s website password. In StartOS, open BasicSwap, then Actions, Show website password.');
+    const client = new BsxClient(base, this.transport(base), password);
+    await client.signIn();
+    const coins = await client.coins();
+    if (coins.length === 0) throw new Error('That address answered, but not as BasicSwap does. Check the address.');
+    await this.host.vaultSet(SWAP_PASSWORD_KEY, password);
+    const link: SwapLink = { base, pairedAt: this.host.now() };
+    await this.host.writeJson(SWAP_FILE, link);
+    this.client = client;
+    this.drafts.clear();
+    this.set({ ...emptyState(), link, coins });
+    void this.refresh();
+  }
+
+  /** Forgets the BasicSwap here. The node keeps no record of this app, so there is nothing to tell it. */
+  async unpair(): Promise<void> {
+    await this.host.vaultDelete(SWAP_PASSWORD_KEY).catch(() => undefined);
+    await this.host.removeJson(SWAP_FILE);
+    this.client = null;
+    this.drafts.clear();
+    this.set(emptyState());
+  }
+
+  /**
+   * The app locked: the session and the password leave memory, and so do the place the person was in and what
+   * they had typed. The pairing itself stays.
+   */
+  forgetSession(): void {
+    this.client?.signOut();
+    this.client = null;
+    this.drafts.clear();
+    this.state = { ...this.state, places: [HOME], section: 'buy', leaving: null };
+  }
+
+  // ------------------------------------------------------------------------------------------- reading
+
+  /** Turns a failure into what the screens show. A lock is not a failure: it has its own flag. */
+  private failed(e: unknown): void {
+    if (e instanceof BsxError && e.locked) {
+      this.set({ loading: false, walletsOpen: false, error: null });
+      return;
+    }
+    const bad = e instanceof BsxError && e.badPassword;
+    if (bad) this.client = null;
+    this.set({ loading: false, error: swapError(e), needsPairing: bad ? swapError(e) : this.state.needsPairing });
+  }
+
+  /** Reads the balances, prices, bids and the order book for the pair. Calls that overlap share one reading. */
+  refresh(): Promise<void> {
+    if (!this.paired) return Promise.resolve();
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = this.doRefresh().finally(() => {
+      this.refreshing = null;
+    });
+    return this.refreshing;
+  }
+
+  private async doRefresh(): Promise<void> {
+    this.set({ loading: true });
+    try {
+      const client = await this.linked();
+      const coins = this.state.coins.length ? this.state.coins : await client.coins();
+      // Balances answer while the wallets are closed; the rest answer with the lock error
+      const balances = await client.balances();
+      this.set({ coins, balances });
+      const open = await client.walletsOpen();
+      if (!open) {
+        this.set({ loading: false, walletsOpen: false, error: null, needsPairing: null, updatedAt: this.host.now() });
+        return;
+      }
+      const { receive, pay } = this.state.pair;
+      const [bids, offers, prices] = await Promise.all([
+        client.myBids({ limit: 50 }),
+        client.offers({ coinFrom: receive, coinTo: pay }),
+        client.prices(coins.filter((c) => c.active).map((c) => c.ticker)).catch(() => this.state.prices),
+      ]);
+      // The pair may have changed while the book was being read: keep the book only if it is still the one asked for
+      const same = this.state.pair.receive === receive && this.state.pair.pay === pay;
+      this.set({ bids, prices, ...(same ? { offers } : {}), walletsOpen: true, loading: false, error: null, needsPairing: null, updatedAt: this.host.now() });
+    } catch (e) {
+      this.failed(e);
+    }
+  }
+
+  /** Chooses the pair to trade and reads its order book. */
+  async setPair(pair: SwapPair): Promise<void> {
+    if (pair.receive === pair.pay) return;
+    if (pair.receive === this.state.pair.receive && pair.pay === this.state.pair.pay) return;
+    this.set({ pair, offers: [] });
+    if (!this.paired || this.state.walletsOpen === false) return;
+    try {
+      const client = await this.linked();
+      const offers = await client.offers({ coinFrom: pair.receive, coinTo: pair.pay });
+      if (this.state.pair.receive === pair.receive && this.state.pair.pay === pair.pay) this.set({ offers, error: null });
+    } catch (e) {
+      this.failed(e);
+    }
+  }
+
+  /** One offer, from the book already read or fresh from the node. Null when it is gone. */
+  async offer(id: string): Promise<BsxOffer | null> {
+    const have = this.state.offers.find((o) => o.id === id);
+    if (have) return have;
+    return (await this.linked()).offer(id);
+  }
+
+  async timeline(bidId: string): Promise<BsxTimelineEntry[]> {
+    return (await this.linked()).timeline(bidId);
+  }
+
+  async wallet(ticker: string): Promise<BsxWallet> {
+    return (await this.linked()).wallet(ticker);
+  }
+
+  coin(key: number | string): BsxCoin | null {
+    return this.state.coins.find((c) => c.id === key || c.ticker === key || c.name === key) ?? null;
+  }
+
+  // ------------------------------------------------------------------------------------- the wallets' lock
+
+  /**
+   * Opens the node's wallets with the password the app already holds, the way the StartOS package's own sign-in
+   * page does. Resolves true when they opened. False means this BasicSwap wants its wallet password instead.
+   */
+  async openWallets(): Promise<boolean> {
+    const client = await this.linked();
+    await client.openWalletsBySigningIn();
+    const open = await client.walletsOpen();
+    this.set({ walletsOpen: open });
+    if (open) void this.refresh();
+    return open;
+  }
+
+  /** Opens the node's wallets with their own password, for a BasicSwap that isn't the StartOS package. */
+  async openWalletsWith(walletPassword: string): Promise<void> {
+    const client = await this.linked();
+    await client.openWallets(walletPassword);
+    this.set({ walletsOpen: true });
+    void this.refresh();
+  }
+
+  // --------------------------------------------------------------------------- where the person is, and typed
+
+  get place(): SwapPlace {
+    return this.state.places[this.state.places.length - 1];
+  }
+
+  setSection(section: SwapSection): void {
+    if (section !== this.state.section) this.set({ section });
+  }
+
+  open(place: SwapPlace): void {
+    if (place.screen === 'home') return;
+    this.set({ places: [...this.state.places, place] });
+  }
+
+  /** Closes the top screen. False when home is on top: going back from there leaves Swap on DEX. */
+  back(): boolean {
+    if (this.state.places.length <= 1) return false;
+    this.set({ places: this.state.places.slice(0, -1) });
+    return true;
+  }
+
+  draft(field: string): string {
+    return this.drafts.get(field) ?? '';
+  }
+
+  setDraft(field: string, value: string): void {
+    if (value) this.drafts.set(field, value);
+    else this.drafts.delete(field);
+    this.host.changed();
+  }
+
+  /**
+   * Every way out of Swap on DEX comes through here first: a tab, the back link, a swipe back from home. The box
+   * goes up, and nothing else happens until the person answers it.
+   */
+  askToLeave(to: string): void {
+    this.set({ leaving: to });
+  }
+
+  /** "Stay": the box goes down and the person is where they were. */
+  stay(): void {
+    if (this.state.leaving != null) this.set({ leaving: null });
+  }
+
+  /** "Leave": answers where the person was heading. Their place and what they typed stay for when they return. */
+  leave(): string | null {
+    const to = this.state.leaving;
+    if (to != null) this.set({ leaving: null });
+    return to;
+  }
+}
