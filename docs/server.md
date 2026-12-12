@@ -11,6 +11,8 @@ The same Crossbill screens, served from your own server to any browser, for Star
 - **Lightning payments are off until you turn them on** for the server (`npm run server -- lightning-payments on`, or `CROSSBILL_LIGHTNING_PAYMENTS=on`). Off, Crossbill still pairs with Lightning Fork, shows balances and activity, and makes invoices, offers and addresses; a payment is refused by the server before it reaches the node, and the page says why. Lightning Fork's pairing key can pay, so this is how the server keeps a signed-in page from paying until you've decided it may.
 - **The server reaches Lightning Fork through StartOS** (or the dashboard's onion through Tor), never through its home address.
 - **The Mining tab reaches the KD Box Dashboard through StartOS** when it's installed on the same server, or its onion through Tor, and passes on only the four calls the tab makes.
+- **Swap on DEX reaches BasicSwap at its onion address, through Tor,** so it needs Tor installed on the Start9 (`CROSSBILL_TOR_SOCKS`). The server passes on only the calls Swap on DEX makes, and only the session cookie with them. BasicSwap's gateway on StartOS doesn't answer addresses inside the Start9, so there is no direct route yet.
+- **Swap spending is off until you turn it on** for the server (`npm run server -- swap-spending on`, or `CROSSBILL_SWAP_SPENDING=on`). Off, Swap on DEX still pairs, shows the order book, your swaps and the wallets with their deposit addresses, and plans a Smart Buy; a bid, a Smart Buy, abandoning a swap or a withdrawal is refused by the server before it reaches BasicSwap, and the page says so on the confirm screen. BasicSwap's website password can withdraw from every wallet, so this is how the server keeps a signed-in page from spending until you've decided it may.
 - **Scanning a QR code** uses the camera of the device the page is open on, a phone or a computer. Browsers allow the camera only on a secure address: the `https://` one StartOS gives the interface, an onion in Tor Browser, or `127.0.0.1` on a Mac. The scanner also opens a picture of a code (a screenshot, when the code is on the same screen) and takes a code's text pasted in.
 - **No widgets, no notifications, no Tor in the page.** The price comes through the server, and through Tor only when the server has a Tor proxy.
 
@@ -28,14 +30,15 @@ The server reads these environment variables:
 | `CROSSBILL_LF_URL` | Lightning Fork's dashboard, as the server reaches it. Unset: only the onion in the pairing code, through Tor |
 | `CROSSBILL_LF_CA_FILE` | As `CROSSBILL_RPC_CA_FILE`, for an `https` dashboard address |
 | `CROSSBILL_LIGHTNING_PAYMENTS` | `on` or `off`. Set, it overrides the setting `lightning-payments` keeps |
+| `CROSSBILL_SWAP_SPENDING` | `on` or `off`. Set, it overrides the setting `swap-spending` keeps |
 | `CROSSBILL_KDBOX_URL` | The KD Box Dashboard, as the server reaches it. Unset: only the onion in the pairing code, through Tor |
-| `CROSSBILL_TOR_SOCKS` | A Tor SOCKS proxy, `host:port`, for onion addresses and the price through Tor |
+| `CROSSBILL_TOR_SOCKS` | A Tor SOCKS proxy, `host:port`, for onion addresses (Swap on DEX needs it) and the price through Tor |
 | `CROSSBILL_HOST`, `CROSSBILL_PORT` | Where the page is served: `0.0.0.0` and `8080` by default |
 | `CROSSBILL_DATA_DIR` | The data folder: `./data` by default |
 | `CROSSBILL_STATIC_DIR` | The built screens: `dist-server` by default |
 | `CROSSBILL_RPC_EXTRA_METHODS` | RPC methods to allow besides the app's own, comma separated. Normally unset |
 
-The data folder holds the app's files (`app/`), the vault (two-factor and the Lightning key, never seed words), the password's hash, and the server's own settings. Back it up as you would the iPhone's backup file.
+The data folder holds the app's files (`app/`), the vault (two-factor, the Lightning key and BasicSwap's website password, never seed words), the password's hash, and the server's own settings. Back it up as you would the iPhone's backup file.
 
 ## Trying it from your Mac against your own node
 

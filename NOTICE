@@ -28,6 +28,15 @@ docs/mobile-api.md in https://github.com/paulscode/umbrel-lightning-fork. No cod
 Lightning Fork or from its Android app is included. tools/lf-mock is a pretend dashboard written for Crossbill's
 tests from the same documentation.
 
+Swap on DEX: Crossbill talks to the JSON API of BasicSwap (https://github.com/basicswap/basicswap, MIT licensed),
+as built for the BLAKE2b chain by Connor's Lab (https://github.com/connorslab/basicswap) and packaged for
+StartOS (https://github.com/connorslab/basicswap-startos). Crossbill's client (src/core/basicswap.ts) is written
+from that API as BasicSwap serves it. The idea of driving BasicSwap from a phone, and which calls that takes,
+follow BikeShed (https://github.com/nahuhh/bikeshed, MIT licensed), an Android remote for BasicSwap. No code
+from BasicSwap or BikeShed is included. tools/bsx-mock is a pretend BasicSwap written for Crossbill's tests.
+The coin icons in public/coins are BasicSwap's own files, copied unchanged; public/coins/CREDITS.txt says
+where from. The logos belong to their projects.
+
 The Crossbill Wallet logo, a red low-poly crossbill in front of a shield, is Crossbill's own, as are the app
 icon, launch image and in-app images made from it (resources/icon.png, public/bird.png, and the Splash and
 Bird image sets).

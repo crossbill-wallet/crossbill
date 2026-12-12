@@ -145,6 +145,22 @@ If you run the [KD Box Dashboard](https://github.com/crossbill-wallet/kdbox-dash
 
 The code carries the dashboard's onion address, so the Mining tab works away from home too. To remove the iPhone, use Settings, Mining, **Unpair from this dashboard**, or **Remove** under Crossbill Wallet on the dashboard's page.
 
+### Swap on DEX (optional)
+
+If you run [BasicSwap on StartOS](https://github.com/connorslab/basicswap-startos) from Connor's Lab, Crossbill can trade through it: see the offers for XBT, bid, and move coins in and out of BasicSwap's wallets. BasicSwap keeps the coins and runs each swap.
+
+1. **In StartOS,** open BasicSwap, then **Interfaces**, and copy the **Tor** address, the one ending in `.onion`. If there isn't one, add a Tor address to the interface first.
+2. **Still in StartOS,** open BasicSwap's **Actions** and run **Show website password**.
+3. **In Crossbill,** open the **Market** tab and tap **Swap on DEX**, then **Pair BasicSwap**. Paste or scan the address, type the password, and tap **Connect**. The first time, reaching BasicSwap through Tor can take a minute.
+
+That password can do everything on your BasicSwap, including withdrawals, so treat the iPhone accordingly; [SECURITY.md](SECURITY.md) has the details. The iPhone needs a passcode for Crossbill to keep it.
+
+**Buying XBT:** under **Buy**, choose the coin to pay with, enter how much you want, and tap **Plan my buy**. BasicSwap picks the cheapest offers (its Smart Buy), and Crossbill shows the plan to check before placing it. Or tap **Browse offers** and bid on one yourself. Your BasicSwap needs enough of the paying coin in its own wallet first: **Wallets** shows each coin's deposit address.
+
+**Getting coins out:** under **Wallets**, open a coin and tap **Withdraw**. For an XBT address of your own, leave Swap on DEX for the Wallet tab, copy a receive address, and come back: Crossbill keeps the withdrawal screen as you left it until the app locks.
+
+If Crossbill says it doesn't know whether BasicSwap got a request, look at **Activity** and the wallet's balance before doing anything else, then tap **I've checked**. To remove the pairing, use Settings, Swap on DEX, **Unpair from this BasicSwap**; to cut off a lost iPhone, run **Rotate website password** on BasicSwap in StartOS.
+
 ### Notifications (optional)
 
 In Settings, Notifications, turn on **Notifications** and allow them when iOS asks. Crossbill then tells you when a payment you sent or received gets its first confirmation and its sixth, and when a Lightning payment goes through. Each has its own switch. Amounts stay out of the notifications unless you turn on **Show amounts**, since anyone holding your iPhone can read the Lock Screen.
