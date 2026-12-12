@@ -61,6 +61,7 @@ import { isServer } from './target';
 import { readJson, removeJson, writeJson } from './storage';
 import { LightningController } from './lightning';
 import { MiningController } from './mining';
+import { SwapController } from './swap';
 import { DEFAULT_NOTIFY, Notifier, type NotifySettings } from './notify';
 import {
   buildWidgetSnapshot,
@@ -454,6 +455,45 @@ export class AppModel {
     changed: () => this.emit(),
   });
 
+  /** Swap on DEX, through the person's own BasicSwap (swap.ts) */
+  readonly swap: SwapController = new SwapController({
+    http: async (req, tor) => {
+      const send = () => ShrikeNative.httpRequest({ url: req.url, method: req.method, headers: req.headers, body: req.body, timeoutMs: req.timeoutMs, useTor: tor, noRedirect: true });
+      try {
+        return await send();
+      } catch (e) {
+        // Tor's port on this iPhone refused the connection, so the request never left it: reopen and send again
+        if (!tor || isServer || errorKind(e) !== 'refused') throw e;
+        await ShrikeNative.torRepair({ newCircuit: false }).catch(() => undefined);
+        await this.readyTorForPrice(false, () => undefined);
+        return send();
+      }
+    },
+    vaultGet: async (key) => (await ShrikeNative.vaultGet({ key, prompt: 'Sign in to your BasicSwap' })).value,
+    vaultSet: async (key, value) => {
+      try {
+        // Kept only while the iPhone has a passcode: this password can move the node's coins
+        await ShrikeNative.vaultSet({ key, value, requireAuth: false, whenPasscodeSet: true });
+      } catch (e) {
+        if ((e as { code?: unknown } | null)?.code === 'no-passcode') throw new Error('Set a passcode on this iPhone first. Swap on DEX needs one.');
+        throw e;
+      }
+    },
+    vaultDelete: (key) => ShrikeNative.vaultDelete({ key }),
+    readJson,
+    writeJson,
+    removeJson,
+    torAvailable: () => this.torAvailable,
+    ensureTor: async () => {
+      if (!isNative) return;
+      await this.readyTorForPrice(false, () => undefined);
+    },
+    viaServer: () => isServer,
+    inDecoy: () => this.decoy != null,
+    changed: () => this.emit(),
+    now: () => Date.now(),
+  });
+
   /** Notifications for confirmations and Lightning payments, from background checks (notify.ts) */
   private readonly notifier = new Notifier(
     () => this.settings.notify,
@@ -523,6 +563,7 @@ export class AppModel {
     this.restoreWaiting = (await readJson<BackupWallet[]>(RESTORE_FILE)) ?? [];
     await this.lightning.init();
     await this.mining.init();
+    await this.swap.init();
     this.widgetLast = await readJson<WidgetSnapshot>(WIDGETS_FILE);
     this.widgetJson = this.widgetLast ? JSON.stringify(this.widgetLast) : '';
     const day = this.widgetLast?.price;
@@ -555,6 +596,7 @@ export class AppModel {
         if (this.locksOnOpen() && (away > 60_000 || away < 0)) {
           this.locked = true;
           this.decoy = null;
+          this.swap.forgetSession();
           this.session++;
           this.cancelPin();
           this.emit();
