@@ -15,6 +15,9 @@
 import {
   BsxClient,
   BsxError,
+  bsxAmount,
+  bsxMoreThan,
+  bsxUncertain,
   isOnionAddress,
   parseBsxAddress,
   type BsxBalance,
@@ -23,11 +26,18 @@ import {
   type BsxHttpRequest,
   type BsxHttpResponse,
   type BsxOffer,
+  type BsxPlaced,
+  type BsxPlan,
   type BsxTimelineEntry,
   type BsxWallet,
 } from '../core/basicswap';
 
 export const SWAP_FILE = 'swap.json';
+/** What was being sent when the app last had no answer: a note for the person, nothing that can be sent again */
+export const SWAP_UNSURE_FILE = 'swap-unsure.json';
+
+/** A buy plan older than this is planned again before it can be confirmed: the book moves. */
+export const SWAP_PLAN_FRESH_MS = 90_000;
 /** BasicSwap's website password, in the Keychain (in the server's vault on StartOS) */
 export const SWAP_PASSWORD_KEY = 'swap.password';
 
@@ -53,7 +63,40 @@ export type SwapPlace =
   | { screen: 'offers' }
   | { screen: 'offer'; id: string }
   | { screen: 'bid'; id: string }
-  | { screen: 'wallet'; ticker: string };
+  | { screen: 'wallet'; ticker: string }
+  | { screen: 'plan' }
+  | { screen: 'withdraw'; ticker: string }
+  | { screen: 'confirm'; what: SwapSpend };
+
+/** Something that moves coins, as the person set it up and is about to confirm. */
+export type SwapSpend =
+  | { kind: 'bid'; offerId: string; amount: string }
+  | { kind: 'plan' }
+  | { kind: 'withdraw'; ticker: string; address: string; amount: string; feeFromAmount: boolean; all: boolean };
+
+/** A Smart Buy plan and what it was asked for. */
+export interface SwapPlanned {
+  pair: SwapPair;
+  /** What the person asked to receive */
+  receive: string;
+  plan: BsxPlan;
+  /** unix ms */
+  at: number;
+}
+
+/**
+ * A bid or a withdrawal whose answer never came. BasicSwap takes no request id, so it can't be asked about or sent
+ * again safely by the app: the person looks, and decides.
+ */
+export interface SwapUnsure {
+  kind: 'bid' | 'plan' | 'withdraw';
+  /** In words: "a bid for 0.25 XBT" */
+  what: string;
+  /** unix ms */
+  at: number;
+}
+
+export type SwapOutcome<T> = { kind: 'done'; result: T } | { kind: 'unsure'; unsure: SwapUnsure };
 
 export interface SwapPair {
   /** The coin to receive, by the node's number for it */
@@ -88,6 +131,12 @@ export interface SwapState {
   places: SwapPlace[];
   /** Set while the "Leave Swap on DEX?" box is up: where the person was heading */
   leaving: string | null;
+  /** The Smart Buy plan on the table, if any */
+  planned: SwapPlanned | null;
+  /** A bid or withdrawal with no answer yet, to be checked by eye */
+  unsure: SwapUnsure | null;
+  /** What just happened, said once on the first screen */
+  notice: string | null;
 }
 
 /** What the controller needs from the rest of the app. */
@@ -108,6 +157,10 @@ export interface SwapHost {
   viaServer(): boolean;
   /** The duress PIN opened the app: Swap on DEX shows nothing paired in this session */
   inDecoy(): boolean;
+  /** Face ID, or the app PIN when Face ID doesn't confirm it's you. Throws "Cancelled" */
+  confirmPresence(reason: string): Promise<void>;
+  /** Uses up a two-factor code when two-factor is on; nothing otherwise */
+  checkSecondFactor(code: string | undefined): Promise<void>;
   changed(): void;
   now(): number;
 }
@@ -140,6 +193,9 @@ function emptyState(): SwapState {
     section: 'buy',
     places: [HOME],
     leaving: null,
+    planned: null,
+    unsure: null,
+    notice: null,
   };
 }
 
@@ -150,6 +206,8 @@ export class SwapController {
   private refreshing: Promise<void> | null = null;
   /** What the person typed and hasn't sent, by field. Memory only. */
   private drafts = new Map<string, string>();
+  /** A bid or withdrawal is being approved or sent: no second one starts meanwhile */
+  private sending = false;
 
   constructor(host: SwapHost) {
     this.host = host;
@@ -166,7 +224,9 @@ export class SwapController {
 
   async init(): Promise<void> {
     const link = await this.host.readJson<SwapLink>(SWAP_FILE);
-    this.state = { ...this.state, link: link && parseBsxAddress(link.base) === link.base ? link : null };
+    const unsure = await this.host.readJson<SwapUnsure>(SWAP_UNSURE_FILE);
+    const ok = link && parseBsxAddress(link.base) === link.base ? link : null;
+    this.state = { ...this.state, link: ok, unsure: ok && unsure && typeof unsure.what === 'string' ? unsure : null };
   }
 
   // ------------------------------------------------------------------------------------------- transport
@@ -245,6 +305,7 @@ export class SwapController {
   async unpair(): Promise<void> {
     await this.host.vaultDelete(SWAP_PASSWORD_KEY).catch(() => undefined);
     await this.host.removeJson(SWAP_FILE);
+    await this.host.removeJson(SWAP_UNSURE_FILE).catch(() => undefined);
     this.client = null;
     this.drafts.clear();
     this.set(emptyState());
@@ -258,7 +319,7 @@ export class SwapController {
     this.client?.signOut();
     this.client = null;
     this.drafts.clear();
-    this.state = { ...this.state, places: [HOME], section: 'buy', leaving: null };
+    this.state = { ...this.state, places: [HOME], section: 'buy', leaving: null, planned: null, notice: null };
   }
 
   // ------------------------------------------------------------------------------------------- reading
@@ -316,7 +377,7 @@ export class SwapController {
   async setPair(pair: SwapPair): Promise<void> {
     if (pair.receive === pair.pay) return;
     if (pair.receive === this.state.pair.receive && pair.pay === this.state.pair.pay) return;
-    this.set({ pair, offers: [] });
+    this.set({ pair, offers: [], planned: null });
     if (!this.paired || this.state.walletsOpen === false) return;
     try {
       const client = await this.linked();
@@ -367,6 +428,152 @@ export class SwapController {
     await client.openWallets(walletPassword);
     this.set({ walletsOpen: true });
     void this.refresh();
+  }
+
+  // ------------------------------------------------------------------------------------------ moving coins
+
+  /**
+   * The two-factor code when it's on, then Face ID (or the app PIN), as a send from the wallet asks. Nothing is
+   * sent to the node until both pass.
+   */
+  private async approve(reason: string, code: string | undefined): Promise<void> {
+    if (!this.paired) throw new Error('Crossbill isn’t paired with a BasicSwap.');
+    await this.host.checkSecondFactor(code);
+    await this.host.confirmPresence(reason);
+  }
+
+  /**
+   * One thing that moves coins, from approval to answer. It is noted on disk before it is sent and cleared when
+   * the node answers either way; if no answer comes, the note stays as `unsure` and nothing is sent again.
+   */
+  private async spend<T>(kind: SwapUnsure['kind'], what: string, reason: string, code: string | undefined, run: (client: BsxClient) => Promise<T>): Promise<SwapOutcome<T>> {
+    if (this.sending) throw new Error('Something else is being sent to your BasicSwap. Wait for it to finish.');
+    if (this.state.unsure) throw new Error('An earlier bid or withdrawal has no answer yet. Check on it first, then clear the note at the top of Swap on DEX.');
+    this.sending = true;
+    try {
+      await this.approve(reason, code);
+      const client = await this.linked();
+      const unsure: SwapUnsure = { kind, what, at: this.host.now() };
+      await this.host.writeJson(SWAP_UNSURE_FILE, unsure);
+      try {
+        const result = await run(client);
+        await this.host.removeJson(SWAP_UNSURE_FILE);
+        void this.refresh();
+        return { kind: 'done', result };
+      } catch (e) {
+        if (bsxUncertain(e)) {
+          this.set({ unsure });
+          void this.refresh();
+          return { kind: 'unsure', unsure };
+        }
+        // The node answered, in its own words: nothing more will come of this attempt
+        await this.host.removeJson(SWAP_UNSURE_FILE);
+        if (e instanceof BsxError && e.locked) this.set({ walletsOpen: false });
+        throw e;
+      }
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /** The person has looked at Activity or the wallet and knows how the unanswered bid or withdrawal ended. */
+  async clearUnsure(): Promise<void> {
+    await this.host.removeJson(SWAP_UNSURE_FILE);
+    this.set({ unsure: null });
+  }
+
+  /** Why `amount` can't be bid on `o`, or null when it can. */
+  bidProblem(o: BsxOffer, amount: string): string | null {
+    const a = bsxAmount(amount);
+    if (!a) return 'Enter an amount.';
+    if (bsxMoreThan(o.minBid, a)) return `The least this offer takes is ${o.minBid}.`;
+    if (bsxMoreThan(a, o.amountFrom)) return `This offer has ${o.amountFrom} to sell.`;
+    return null;
+  }
+
+  /** One bid on one offer. */
+  async placeBid(p: { offerId: string; amount: string; code?: string }): Promise<SwapOutcome<string>> {
+    const offer = await this.offer(p.offerId);
+    if (!offer) throw new Error('That offer is gone. It was taken, withdrawn or ran out of time.');
+    const problem = this.bidProblem(offer, p.amount);
+    if (problem) throw new Error(problem);
+    const amount = bsxAmount(p.amount)!;
+    const get = this.coin(offer.coinFrom)?.shown ?? offer.coinFrom;
+    return this.spend('bid', `a bid for ${amount} ${get}`, `Bid for ${amount} ${get}`, p.code, (c) => c.placeBid(p.offerId, amount));
+  }
+
+  /** Plans a Smart Buy for the current pair. It moves nothing. */
+  async plan(receive: string): Promise<SwapPlanned> {
+    const amount = bsxAmount(receive);
+    if (!amount) throw new Error('Enter how much you want to buy.');
+    const pair = this.state.pair;
+    const client = await this.linked();
+    const plan = await client.plan({ coinFrom: pair.receive, coinTo: pair.pay, receive: amount });
+    if (plan.legs.length === 0) throw new Error('No offers can fill that right now. Try a smaller amount, or look at the offers one by one.');
+    const planned: SwapPlanned = { pair, receive: amount, plan, at: this.host.now() };
+    this.set({ planned });
+    return planned;
+  }
+
+  /** Whether the plan on the table is recent enough to confirm as it stands. */
+  planFresh(): boolean {
+    const p = this.state.planned;
+    return p != null && this.host.now() - p.at < SWAP_PLAN_FRESH_MS;
+  }
+
+  dropPlan(): void {
+    if (this.state.planned) this.set({ planned: null });
+  }
+
+  /** Places the bids of the plan on the table. Some can fail while others are placed: the answer lists both. */
+  async placePlan(code?: string): Promise<SwapOutcome<BsxPlaced>> {
+    const p = this.state.planned;
+    if (!p) throw new Error('There is no buy plan to confirm. Plan the buy again.');
+    if (!this.planFresh()) throw new Error('This plan is more than a minute old, and offers come and go. Plan the buy again.');
+    const get = this.coin(p.pair.receive)?.shown ?? '';
+    const out = await this.spend('plan', `a buy of ${p.plan.totalReceive} ${get} across ${p.plan.legs.length} offers`, `Buy ${p.plan.totalReceive} ${get}`, code, (c) => c.placePlan(p.plan.legs));
+    this.set({ planned: null });
+    return out;
+  }
+
+  /** Why this withdrawal can't be sent as set up, or null when it can. */
+  withdrawProblem(w: { ticker: string; address: string; amount: string; all: boolean }): string | null {
+    if (!w.address.trim() || /\s/.test(w.address.trim())) return 'Enter the address to send to.';
+    if (w.all) return null;
+    const a = bsxAmount(w.amount);
+    if (!a) return 'Enter an amount.';
+    const held = this.state.balances.find((b) => b.ticker === w.ticker);
+    if (held && bsxMoreThan(a, held.balance)) return `This wallet holds ${held.balance}.`;
+    return null;
+  }
+
+  /** Sends coins out of one of BasicSwap's wallets. Answers with the transaction id. */
+  async withdraw(w: { ticker: string; address: string; amount: string; feeFromAmount: boolean; all: boolean; code?: string }): Promise<SwapOutcome<string>> {
+    const problem = this.withdrawProblem(w);
+    if (problem) throw new Error(problem);
+    const shown = this.coin(w.ticker)?.shown ?? w.ticker;
+    const amount = w.all ? 'all' : bsxAmount(w.amount)!;
+    const what = w.all ? `a withdrawal of all the ${shown}` : `a withdrawal of ${amount} ${shown}`;
+    return this.spend('withdraw', what, w.all ? `Send all the ${shown}` : `Send ${amount} ${shown}`, w.code, (c) =>
+      c.withdraw({ ticker: w.ticker, address: w.address.trim(), amount: w.all ? undefined : amount, feeFromAmount: w.feeFromAmount, all: w.all }),
+    );
+  }
+
+  /** Gives up a bid or swap, after Face ID. The node refuses when that would lose coins already locked. */
+  async abandon(bidId: string): Promise<void> {
+    if (!this.paired) throw new Error('Crossbill isn’t paired with a BasicSwap.');
+    await this.host.confirmPresence('Abandon this swap');
+    await (await this.linked()).abandonBid(bidId);
+    void this.refresh();
+  }
+
+  /** After something was sent: back to the first screen, on the section that shows it, with a line saying so. */
+  finish(section: SwapSection, notice: string): void {
+    this.set({ places: [HOME], section, notice: notice || null });
+  }
+
+  clearNotice(): void {
+    if (this.state.notice != null) this.set({ notice: null });
   }
 
   // --------------------------------------------------------------------------- where the person is, and typed
