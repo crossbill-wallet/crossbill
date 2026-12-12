@@ -159,6 +159,12 @@ describe('reading', () => {
     expect(s.swap.coin('Bitcoin Blake2b')?.shown).toBe('XBT');
   });
 
+  it('leaves out Litecoin’s MWEB balance, which is a second face of Litecoin and not a wallet of its own', async () => {
+    const s = await paired({ node: { mweb: true } });
+    expect(s.swap.state.balances.map((b) => b.name)).toEqual(['Bitcoin', 'Litecoin', 'Monero', 'Ethereum', 'USDC (Arc)', 'Bitcoin Blake2b']);
+    expect(new Set(s.swap.state.balances.map((b) => b.id)).size).toBe(6);
+  });
+
   it('reads another pair’s book when the pair changes', async () => {
     const s = await paired();
     s.node.addOffer('BTCB2', 'XMR', '1', '1.1');

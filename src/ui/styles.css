@@ -2578,6 +2578,12 @@ select.swap-pick {
   border-bottom: 0;
 }
 
+/* A wallet's whole name shows, on two lines if it must: "Bitcoin Blake2b" cut short reads as Bitcoin */
+.swap-rows .row .title {
+  white-space: normal;
+  overflow: visible;
+}
+
 .swap-coin {
   flex: none;
   width: 40px;

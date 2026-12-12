@@ -13,6 +13,7 @@ import {
   bsxBidSettled,
   bsxMoreThan,
   bsxShownTicker,
+  bsxTrim,
   bsxUncertain,
   isBsxId,
   isOnionAddress,
@@ -107,6 +108,15 @@ describe('amounts', () => {
     expect(bsxMoreThan('0.1', '0.10')).toBe(false);
     expect(bsxMoreThan('10', '9.99999999')).toBe(true);
     expect(bsxMoreThan('0.00000001', '0.00000002')).toBe(false);
+  });
+
+  it('drops the padding the node puts on amounts, for showing', () => {
+    expect(bsxTrim('0.20000000')).toBe('0.2');
+    expect(bsxTrim('0.00000000')).toBe('0');
+    expect(bsxTrim('0.000054810000')).toBe('0.00005481');
+    expect(bsxTrim('100')).toBe('100');
+    expect(bsxTrim('1.05')).toBe('1.05');
+    expect(bsxTrim('')).toBe('');
   });
 
   it('shows XBT for the node’s BTCB2', () => {

@@ -9,7 +9,7 @@
 // Targets are larger here than elsewhere in the app: rows are 72 points and buttons 56, with room between them.
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { bsxBidCompleted, bsxBidSettled, bsxShownTicker, type BsxBalance, type BsxBid, type BsxOffer, type BsxTimelineEntry, type BsxWallet } from '../core/basicswap';
+import { bsxBidCompleted, bsxBidSettled, bsxShownTicker, bsxTrim, type BsxBalance, type BsxBid, type BsxOffer, type BsxTimelineEntry, type BsxWallet } from '../core/basicswap';
 import { swapError, type SwapSection } from '../app/swap';
 import { ShrikeNative } from '../app/native';
 import { isServer } from '../app/target';
@@ -367,7 +367,7 @@ function OfferCard({ o, onOpen }: { o: BsxOffer; onOpen: () => void }) {
     <button className="swap-card" onClick={onOpen}>
       <span className="line">
         <span className="title mono">
-          {o.amountFrom} {get}
+          {bsxTrim(o.amountFrom)} {get}
         </span>
         <span className="go" aria-hidden>
           <Chevron dir="right" />
@@ -377,7 +377,7 @@ function OfferCard({ o, onOpen }: { o: BsxOffer; onOpen: () => void }) {
         <span className="mono">{o.rate}</span> {pay} for one {get}
       </span>
       <span className="meta">
-        Up to <span className="mono">{o.amountTo}</span> {pay} in all
+        Up to <span className="mono">{bsxTrim(o.amountTo)}</span> {pay} in all
       </span>
     </button>
   );
@@ -443,13 +443,13 @@ function OfferScreen({ id, onBack }: { id: string; onBack: () => void }) {
             <div>
               <dt>Available</dt>
               <dd className="mono">
-                {offer.minBid} to {offer.amountFrom} {get}
+                {bsxTrim(offer.minBid)} to {bsxTrim(offer.amountFrom)} {get}
               </dd>
             </div>
             <div>
               <dt>All of it costs</dt>
               <dd className="mono">
-                {offer.amountTo} {pay}
+                {bsxTrim(offer.amountTo)} {pay}
               </dd>
             </div>
             <div>
@@ -482,12 +482,12 @@ function BidCard({ b, onOpen }: { b: BsxBid; onOpen: () => void }) {
     <button className="swap-card" onClick={onOpen}>
       <span className="line">
         <span className="title">
-          Buying <span className="mono">{b.amountFrom}</span> {get}
+          Buying <span className="mono">{bsxTrim(b.amountFrom)}</span> {get}
         </span>
         <span className={bidPill(b.state)}>{b.state}</span>
       </span>
       <span className="meta">
-        Paying <span className="mono">{b.amountTo}</span> {pay}
+        Paying <span className="mono">{bsxTrim(b.amountTo)}</span> {pay}
       </span>
       {b.createdAt != null && <span className="meta">{timeAgo(b.createdAt)}</span>}
     </button>
@@ -515,6 +515,11 @@ function ActivitySection() {
   );
 }
 
+/** The node words each state as "Bid Accepted", "Bid Sent": on a screen that is all about one bid, the word adds nothing. */
+function stepText(e: BsxTimelineEntry): string {
+  return e.kind === 'state' ? e.text.replace(/^Bid\s+/, '') : e.text;
+}
+
 function BidScreen({ id, onBack }: { id: string; onBack: () => void }) {
   const swap = useApp().swap;
   const bid = swap.state.bids.find((b) => b.id === id) ?? null;
@@ -536,7 +541,7 @@ function BidScreen({ id, onBack }: { id: string; onBack: () => void }) {
   const pay = bid ? (swap.coin(bid.coinTo)?.shown ?? bid.coinTo) : '';
   return (
     <div className="screen">
-      <SwapBand back="Activity" onBack={onBack} title={bid ? `Buying ${bid.amountFrom} ${get}` : 'Swap'} sub={bid ? `Paying ${bid.amountTo} ${pay}` : ' '} />
+      <SwapBand back="Activity" onBack={onBack} title={bid ? `Buying ${bsxTrim(bid.amountFrom)} ${get}` : 'Swap'} sub={bid ? `Paying ${bsxTrim(bid.amountTo)} ${pay}` : ' '} />
       <main className="body">
         {bid && (
           <div className="swap-state">
@@ -556,7 +561,7 @@ function BidScreen({ id, onBack }: { id: string; onBack: () => void }) {
             {line.map((e, i) => (
               <li key={`${e.at}-${i}`} className={e.kind}>
                 <span className="dot" aria-hidden />
-                <span className="what">{e.text}</span>
+                <span className="what">{stepText(e)}</span>
                 <span className="when mono">{clock(e.at)}</span>
               </li>
             ))}
@@ -576,15 +581,15 @@ function WalletRow({ w, price, onOpen }: { w: BsxBalance; price: string | undefi
       <CoinIcon ticker={w.ticker} />
       <div className="main">
         <div className="title">{w.name}</div>
-        {w.pending !== '0' && w.pending !== '0.0' && (
+        {bsxTrim(w.pending) !== '0' && (
           <div className="meta">
-            <span className="mono">{w.pending}</span> on its way
+            <span className="mono">{bsxTrim(w.pending)}</span> on its way
           </div>
         )}
       </div>
       <div className="swap-amount">
         <div className="mono">
-          {w.haveData ? w.balance : '...'} {w.shown}
+          {w.haveData ? bsxTrim(w.balance) : '...'} {w.shown}
         </div>
         {dollars && w.haveData && <div className="meta mono">{dollars}</div>}
       </div>
@@ -609,7 +614,7 @@ function WalletsSection() {
   return (
     <div className="swap-rows">
       {s.balances.map((w) => (
-        <WalletRow key={w.ticker} w={w} price={s.prices[w.ticker]} onOpen={() => swap.open({ screen: 'wallet', ticker: w.ticker })} />
+        <WalletRow key={w.id} w={w} price={s.prices[w.ticker]} onOpen={() => swap.open({ screen: 'wallet', ticker: w.ticker })} />
       ))}
     </div>
   );
@@ -633,7 +638,7 @@ function WalletScreen({ ticker, onBack }: { ticker: string; onBack: () => void }
       alive = false;
     };
   }, [swap, ticker]);
-  const balance = wallet?.balance ?? held?.balance ?? '';
+  const balance = bsxTrim(wallet?.balance ?? held?.balance ?? '');
   const dollars = balance ? usd(balance, s.prices[ticker]) : null;
   return (
     <div className="screen">
@@ -667,9 +672,9 @@ function WalletScreen({ ticker, onBack }: { ticker: string; onBack: () => void }
             ) : (
               <p className="note">BasicSwap gave no address for this wallet yet.</p>
             )}
-            {wallet.unconfirmed !== '0' && (
+            {bsxTrim(wallet.unconfirmed) !== '0' && (
               <p className="note">
-                <span className="mono">{wallet.unconfirmed}</span> {shown} is on its way and not confirmed yet.
+                <span className="mono">{bsxTrim(wallet.unconfirmed)}</span> {shown} is on its way and not confirmed yet.
               </p>
             )}
           </>

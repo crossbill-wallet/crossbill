@@ -27,6 +27,8 @@ export interface MockOptions {
   locked?: boolean;
   /** A build that signs in at /json/login and has only the form at /login */
   signInUnderJson?: boolean;
+  /** List Litecoin's MWEB balance as the node does: a variant of Litecoin, with no reading of its own */
+  mweb?: boolean;
 }
 
 interface Coin {
@@ -97,6 +99,7 @@ export class MockBasicSwap {
   walletPassword: string;
   startosSignIn: boolean;
   signInUnderJson: boolean;
+  mweb: boolean;
   locked: boolean;
   sessions = new Set<string>();
   offers: Offer[] = [];
@@ -118,6 +121,7 @@ export class MockBasicSwap {
     this.startosSignIn = o.startosSignIn ?? true;
     this.locked = o.locked ?? false;
     this.signInUnderJson = o.signInUnderJson ?? false;
+    this.mweb = o.mweb ?? false;
     for (const c of MOCK_COINS) this.balances.set(c.ticker, 0n);
   }
 
@@ -330,7 +334,9 @@ export class MockBasicSwap {
   private json(path: string[], method: string, d: Record<string, unknown>): unknown {
     const route = path[0] ?? '';
     if (route === 'coins') {
-      return MOCK_COINS.map((c) => ({ id: c.id, ticker: c.ticker, name: c.name, active: true, decimal_places: c.decimals, min_amount: '0.00001', max_amount: '21000000' }));
+      const coins: Record<string, unknown>[] = MOCK_COINS.map((c) => ({ id: c.id, ticker: c.ticker, name: c.name, active: true, decimal_places: c.decimals, min_amount: '0.00001', max_amount: '21000000' }));
+      if (this.mweb) coins.push({ id: 15, ticker: 'LTC', name: 'Litecoin MWEB', active: false, decimal_places: 8, min_amount: '0.00001', max_amount: '21000000', variant: 'MWEB' });
+      return coins;
     }
     if (route === 'unlock') {
       if (d.password !== this.walletPassword) throw new NodeError('Invalid password');
@@ -342,7 +348,8 @@ export class MockBasicSwap {
       return { success: true };
     }
     if (route === 'walletbalances') {
-      return MOCK_COINS.map((c) => ({
+      const mweb = { id: 15, name: 'Litecoin MWEB', balance: '0.0', pending: '0.0', ticker: 'LTC', symbol: 'LTC', connection_type: 'electrum', have_data: false, updating: false, locked: this.locked };
+      const all: Record<string, unknown>[] = MOCK_COINS.map((c) => ({
         id: c.id,
         name: c.name,
         balance: fromUnits(this.balances.get(c.ticker) ?? 0n, c.decimals),
@@ -354,6 +361,7 @@ export class MockBasicSwap {
         updating: false,
         locked: this.locked,
       }));
+      return this.mweb ? [...all, mweb] : all;
     }
     if (route === 'coinprices') {
       const rates: Record<string, string> = {};

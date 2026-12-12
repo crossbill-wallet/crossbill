@@ -126,6 +126,12 @@ export function bsxAmount(text: string): string | null {
   return /[1-9]/.test(s) ? s : null;
 }
 
+/** An amount for showing: the node pads to the coin's full precision, and "0.20000000" reads better as "0.2". */
+export function bsxTrim(amount: string): string {
+  if (!/^\d+\.\d+$/.test(amount)) return amount;
+  return amount.replace(/0+$/, '').replace(/\.$/, '');
+}
+
 /** Whether amount a is more than amount b, compared as decimals without floating point. */
 export function bsxMoreThan(a: string, b: string): boolean {
   const [ai, af = ''] = a.split('.');
