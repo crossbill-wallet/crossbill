@@ -118,6 +118,8 @@ export interface SwapState {
   bids: BsxBid[];
   /** Whether the node's wallets are open. Null until the node has said. */
   walletsOpen: boolean | null;
+  /** The StartOS server's Swap spending switch is off: bids and withdrawals would be refused there */
+  spendingOff: boolean;
   loading: boolean;
   /** Why the last reading failed, in words */
   error: string | null;
@@ -155,6 +157,11 @@ export interface SwapHost {
   ensureTor(): Promise<void>;
   /** Requests are carried by the Crossbill server, which reaches any address itself: the StartOS build */
   viaServer(): boolean;
+  /**
+   * Whether the Crossbill server passes bids and withdrawals on: its Swap spending switch, set in StartOS. Only the
+   * StartOS build has one; where this is absent, nothing stands between the app and the node.
+   */
+  spendingAllowed?(): Promise<boolean>;
   /** The duress PIN opened the app: Swap on DEX shows nothing paired in this session */
   inDecoy(): boolean;
   /** Face ID, or the app PIN when Face ID doesn't confirm it's you. Throws "Cancelled" */
@@ -186,6 +193,7 @@ function emptyState(): SwapState {
     offers: [],
     bids: [],
     walletsOpen: null,
+    spendingOff: false,
     loading: false,
     error: null,
     needsPairing: null,
@@ -244,12 +252,13 @@ export class SwapController {
   }
 
   /**
-   * Whether this build can reach `base`. The iPhone reaches BasicSwap at its onion, where Tor vouches for the far
-   * end. A home address would need StartOS's own root certificate pinned first, which Swap on DEX doesn't do yet.
+   * Whether this build can reach `base`. BasicSwap is reached at its onion, where Tor vouches for the far end: by
+   * the iPhone's own Tor, or on StartOS by the Crossbill server's. A home address would need StartOS's root
+   * certificate pinned first, and BasicSwap's gateway answers no address inside the Start9, so neither is taken yet.
    */
   private reachable(base: string): string | null {
-    if (this.host.viaServer() || isOnionAddress(base)) return null;
-    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base) && !this.host.torAvailable()) return null;
+    if (isOnionAddress(base)) return null;
+    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base) && !this.host.torAvailable() && !this.host.viaServer()) return null;
     return 'Use the Tor address StartOS shows for BasicSwap, the one ending in .onion. It works at home and away.';
   }
 
@@ -335,10 +344,23 @@ export class SwapController {
     this.set({ loading: false, error: swapError(e), needsPairing: bad ? swapError(e) : this.state.needsPairing });
   }
 
+  /** Asks the StartOS server whether its Swap spending switch is on. Not knowing counts as on: the server decides. */
+  private async readSpending(): Promise<void> {
+    if (!this.host.spendingAllowed) return;
+    let off = false;
+    try {
+      off = !(await this.host.spendingAllowed());
+    } catch {
+      return;
+    }
+    if (off !== this.state.spendingOff) this.set({ spendingOff: off });
+  }
+
   /** Reads the balances, prices, bids and the order book for the pair. Calls that overlap share one reading. */
   refresh(): Promise<void> {
     if (!this.paired) return Promise.resolve();
     if (this.refreshing) return this.refreshing;
+    void this.readSpending();
     this.refreshing = this.doRefresh().finally(() => {
       this.refreshing = null;
     });

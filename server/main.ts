@@ -39,8 +39,21 @@ async function main(argv: string[]): Promise<number> {
     console.log(`Lightning payments are ${on ? 'on' : 'off'}${env ? ` (CROSSBILL_LIGHTNING_PAYMENTS=${env} overrides this while it's set)` : ''}.`);
     return 0;
   }
+  if (cmd === 'swap-spending') {
+    const store = dataStore();
+    const want = args[0];
+    if (want === 'on' || want === 'off') store.updateSettings({ swapSpending: want === 'on' });
+    else if (want && want !== 'status') {
+      console.error('Use: swap-spending on|off|status');
+      return 2;
+    }
+    const on = store.settings().swapSpending;
+    const env = process.env.CROSSBILL_SWAP_SPENDING;
+    console.log(`Swap spending is ${on ? 'on' : 'off'}${env ? ` (CROSSBILL_SWAP_SPENDING=${env} overrides this while it's set)` : ''}.`);
+    return 0;
+  }
   if (cmd !== 'serve') {
-    console.error(`Unknown command: ${cmd}. Use serve, set-password or lightning-payments.`);
+    console.error(`Unknown command: ${cmd}. Use serve, set-password, lightning-payments or swap-spending.`);
     return 2;
   }
   const config = configFromEnv();

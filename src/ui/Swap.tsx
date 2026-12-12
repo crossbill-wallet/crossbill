@@ -73,8 +73,6 @@ function clock(unix: number): string {
 /** The "Swap on DEX" button under the Market tab's chart. */
 export function SwapButton() {
   const nav = useNav();
-  // The StartOS build gets Swap on DEX once its server can carry the requests
-  if (isServer) return null;
   return (
     <button className="btn primary swap-open" onClick={() => nav.push({ name: 'swap' })}>
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -193,8 +191,8 @@ export function SwapArea() {
     return (
       <Screen title="Swap on DEX">
         <p style={{ marginTop: 0 }}>
-          Trade XBT with other people from inside Crossbill, through your own BasicSwap on your Start9. BasicSwap holds the coins and runs each swap; Crossbill shows its order book, your swaps and its wallets, through Tor,
-          from anywhere.
+          Trade XBT with other people from inside Crossbill, through your own BasicSwap on your Start9. BasicSwap holds the coins and runs each swap; Crossbill shows its order book, your swaps and its wallets, through Tor
+          {isServer ? '' : ', from anywhere'}.
         </p>
         <button className="btn primary" onClick={() => nav.push({ name: 'swap-pair' })}>
           Pair BasicSwap
@@ -1046,6 +1044,7 @@ function WithdrawScreen({ ticker, onBack }: { ticker: string; onBack: () => void
 /** What stands between the person and the node on the confirm screen, in words. */
 function useTwoFactorWords(): string {
   const app = useApp();
+  if (isServer) return app.settings.twoFactor ? 'your two-factor code' : 'one more tap';
   return app.settings.twoFactor ? 'your two-factor code and Face ID' : 'Face ID';
 }
 
@@ -1168,11 +1167,20 @@ function ConfirmScreen({ what, onBack }: { what: SwapSpend; onBack: () => void }
             {warning && <div className="banner">{warning}</div>}
             {needCode && <SecondFactorField value={code} onChange={setCode} id="swap-otp" />}
             {error && <div className="banner error">{error}</div>}
-            <button className="btn primary swap-wide" disabled={busy || (needCode && !codeReady(code))} onClick={() => void confirm()}>
-              {busy ? 'Sending to your BasicSwap' : needCode ? 'Confirm' : 'Confirm with Face ID'}
+            {s.spendingOff && (
+              <div className="banner">Swap spending is off for Crossbill on your Start9, so this can’t be sent from here yet. In StartOS, open Crossbill, then Actions, and turn on Swap spending. Then come back to this screen.</div>
+            )}
+            <button className="btn primary swap-wide" disabled={busy || s.spendingOff || (needCode && !codeReady(code))} onClick={() => void confirm()}>
+              {busy ? 'Sending to your BasicSwap' : needCode || isServer ? 'Confirm' : 'Confirm with Face ID'}
             </button>
             <p className="note swap-gap" style={{ textAlign: 'center' }}>
-              {needCode ? 'After the code, Face ID confirms it’s you. Then your BasicSwap does the rest.' : 'Face ID confirms it’s you. Then your BasicSwap does the rest.'}
+              {isServer
+                ? needCode
+                  ? 'After the code, your BasicSwap does the rest.'
+                  : 'Your BasicSwap does the rest.'
+                : needCode
+                  ? 'After the code, Face ID confirms it’s you. Then your BasicSwap does the rest.'
+                  : 'Face ID confirms it’s you. Then your BasicSwap does the rest.'}
             </p>
           </>
         )}
@@ -1241,7 +1249,9 @@ export function SwapPair() {
         <input id="swap-password" className="input" type="password" autoComplete="off" autoCapitalize="none" autoCorrect="off" value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
       <div className="banner">
-        This password can do everything on your BasicSwap, including withdrawals. It stays in this iPhone’s Keychain and is sent only to the address above, through Tor.
+        {isServer
+          ? 'This password can do everything on your BasicSwap, including withdrawals. It stays on your Crossbill server, which passes on only what Swap on DEX asks, and bids and withdrawals only while Swap spending is on in Crossbill’s actions on StartOS.'
+          : 'This password can do everything on your BasicSwap, including withdrawals. It stays in this iPhone’s Keychain and is sent only to the address above, through Tor.'}
       </div>
       <button className="btn primary" disabled={busy || !address.trim() || !password} onClick={() => void pair()}>
         {busy ? 'Connecting' : 'Connect'}
@@ -1287,7 +1297,10 @@ export function SwapSettings() {
           <dd className="mono wrap">{link.base}</dd>
         </div>
       </dl>
-      <p className="note">Crossbill keeps BasicSwap’s website password in this iPhone’s Keychain. BasicSwap keeps no list of paired apps, so to cut this iPhone off, change that password in StartOS: BasicSwap, Actions, Rotate website password.</p>
+      <p className="note">
+        Crossbill keeps BasicSwap’s website password {isServer ? 'on this server' : 'in this iPhone’s Keychain'}. BasicSwap keeps no list of paired apps, so to cut this {isServer ? 'server' : 'iPhone'} off, change that password in
+        StartOS: BasicSwap, Actions, Rotate website password.
+      </p>
       <button className="btn secondary" onClick={() => nav.push({ name: 'swap-pair' })}>
         Pair again
       </button>

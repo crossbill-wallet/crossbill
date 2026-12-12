@@ -14,6 +14,8 @@ import type { ServerConfig } from '../server/config';
 import { DataStore } from '../server/store';
 import { isDefiniteRefusal, LfClient, LfError, newRequestId, parsePairingCode, type LfHttp } from '../src/core/lfapi';
 import { MockNode } from '../tools/lf-mock/mock';
+import { BsxClient, BsxError, bsxUncertain, type BsxHttp } from '../src/core/basicswap';
+import { MockBasicSwap } from '../tools/bsx-mock/mock';
 
 interface Seen {
   method: string;
@@ -68,7 +70,25 @@ const kd = createServer(async (req, res) => {
   res.end(ok ? JSON.stringify({ version: '0.2.0', summary: { miners: 1, mining: 1 }, miners: [{ id: 'a1', name: 'KD Box 1', status: { state: 'mining', hash_now: 1543.2 } }] }) : JSON.stringify({ error: 'unpaired', code: 'unpaired' }));
 });
 
-/** A SOCKS5 proxy that sends every connection to the pretend Lightning Fork, and notes the names asked for. */
+/** A pretend BasicSwap (tools/bsx-mock), as a server: what answers at the onion Swap on DEX is paired with. */
+const BSX_ONION = `${'b'.repeat(56)}.onion`;
+let bsx = new MockBasicSwap();
+const bsxSeen: Seen[] = [];
+const bsxServer = createServer(async (req, res) => {
+  const body = await readAll(req);
+  bsxSeen.push({ method: req.method ?? '', path: req.url ?? '', headers: req.headers, body });
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers[k] = v;
+  const out = await bsx.handle({ method: req.method ?? 'GET', path: req.url ?? '/', headers, body });
+  res.writeHead(out.status, { 'Content-Type': 'application/json' });
+  res.end(out.body);
+});
+let bsxPort = 0;
+
+/**
+ * A SOCKS5 proxy that sends every connection to the pretend Lightning Fork, or to the pretend BasicSwap when its
+ * onion is asked for, and notes the names asked for.
+ */
 const socksAsked: string[] = [];
 let lfPort = 0;
 const socks: NetServer = createNetServer((c) => {
@@ -80,9 +100,10 @@ const socks: NetServer = createNetServer((c) => {
       return;
     }
     const len = d[4];
-    socksAsked.push(`${d.subarray(5, 5 + len).toString('utf8')}:${d.readUInt16BE(5 + len)}`);
+    const name = d.subarray(5, 5 + len).toString('utf8');
+    socksAsked.push(`${name}:${d.readUInt16BE(5 + len)}`);
     c.off('data', onData);
-    const up = netConnect(lfPort, '127.0.0.1', () => {
+    const up = netConnect(name === BSX_ONION ? bsxPort : lfPort, '127.0.0.1', () => {
       c.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
       c.pipe(up).pipe(c);
     });
@@ -105,6 +126,7 @@ function config(dataDir: string, over: Partial<ServerConfig> = {}): ServerConfig
     rpc: { url: new URL(`http://127.0.0.1:${knotsPort}`), user: 'crossbill', password: 'node-secret', cookieFile: null, ca: null },
     lightning: { url: new URL(`http://127.0.0.1:${lfPort}`), ca: null, paymentsOverride: null },
     mining: { url: new URL(`http://127.0.0.1:${kdPort}`) },
+    swap: { spendingOverride: null },
     tor: null,
     extraRpcMethods: [],
     version: 'test',
@@ -123,6 +145,7 @@ beforeAll(async () => {
   lfPort = await listen(lf);
   socksPort = await listen(socks);
   kdPort = await listen(kd);
+  bsxPort = await listen(bsxServer);
 });
 
 afterAll(() => {
@@ -130,6 +153,7 @@ afterAll(() => {
   lf.close();
   socks.close();
   kd.close();
+  bsxServer.close();
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
@@ -137,6 +161,8 @@ beforeEach(() => {
   knotsSeen.length = 0;
   lfSeen.length = 0;
   kdSeen.length = 0;
+  bsxSeen.length = 0;
+  bsx = new MockBasicSwap();
   socksAsked.length = 0;
   node = new MockNode({ ownBridge: { ready: true, availableSat: 196_500 } });
 });
@@ -226,7 +252,7 @@ describe('signing in', () => {
     const s = await start({ tor: { host: '127.0.0.1', port: socksPort } });
     const p = await signedIn(s);
     const info = await (await p.api('info')).json();
-    expect(info).toEqual({ version: 'test', network: 'mainnet', node: { host: '127.0.0.1', port: knotsPort, tls: false }, tor: true, lightning: { reachable: true, payments: false }, mining: { reachable: true } });
+    expect(info).toEqual({ version: 'test', network: 'mainnet', node: { host: '127.0.0.1', port: knotsPort, tls: false }, tor: true, lightning: { reachable: true, payments: false }, mining: { reachable: true }, swap: { reachable: true, spending: false } });
     expect(JSON.stringify(info)).not.toContain('node-secret');
     await s.close();
   });
@@ -516,6 +542,109 @@ describe('Lightning', () => {
     expect((await res.json()).error.message).toMatch(/isn’t connected/);
     await s.close();
   });
+});
+
+// ------------------------------------------------------------------------------------------- Swap on DEX
+
+/** A BsxClient whose requests go through the Crossbill server, as the page's do. */
+function swapClient(p: Page, password = 'website-password'): BsxClient {
+  const http: BsxHttp = async (req) => {
+    const res = await p.relay({ kind: 'swap', url: req.url, method: req.method, headers: req.headers, body: req.body, timeoutMs: req.timeoutMs });
+    const out = (await res.json()) as { status?: number; body?: string; error?: { message?: string } };
+    if (res.status !== 200 || typeof out.status !== 'number') throw new Error(out.error?.message ?? `server ${res.status}`);
+    return { status: out.status, body: out.body ?? '' };
+  };
+  return new BsxClient(`http://${BSX_ONION}`, http, password);
+}
+
+describe('Swap on DEX', () => {
+  const tor = () => ({ tor: { host: '127.0.0.1', port: socksPort } });
+
+  it('reaches BasicSwap at its onion through Tor, passing on only the session cookie', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    bsx.fund('BTC', '0.015');
+    const client = swapClient(p);
+    expect((await client.balances()).find((b) => b.ticker === 'BTC')?.balance).toBe('0.015');
+    expect(socksAsked).toContain(`${BSX_ONION}:80`);
+    const read = bsxSeen.find((x) => x.path === '/json/walletbalances')!;
+    expect(read.headers.cookie).toMatch(/^basicswap_session_id=/);
+    expect(read.headers['x-crossbill']).toBeUndefined();
+    expect(read.headers.authorization).toBeUndefined();
+    await s.close();
+  });
+
+  it('refuses bids and withdrawals while Swap spending is off, in a way the app reads as nothing sent', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    bsx.fund('BTC', '0.015');
+    const offer = bsx.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const client = swapClient(p);
+    const e = await client.placeBid(offer, '0.1').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).message).toContain('Swap spending is turned off');
+    expect(bsxUncertain(e)).toBe(false);
+    await expect(client.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.001' })).rejects.toThrow('Swap spending is turned off');
+    await expect(client.placePlan([{ offerId: offer, amount: '0.1' }])).rejects.toThrow('Swap spending is turned off');
+    await expect(client.abandonBid('ab'.repeat(28))).rejects.toThrow('Swap spending is turned off');
+    // Reading and planning still work, and nothing that spends reached BasicSwap
+    expect((await client.plan({ coinFrom: 22, coinTo: 2, receive: '0.1' })).legs).toHaveLength(1);
+    expect(bsx.bids).toHaveLength(0);
+    expect(bsx.withdrawals).toHaveLength(0);
+    expect(bsxSeen.some((x) => /bids\/new|bids\/bulk|withdraw/.test(x.path))).toBe(false);
+    await s.close();
+  });
+
+  it('lets them through once Swap spending is on, and the setting can be forced off from outside', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    s.store.updateSettings({ swapSpending: true });
+    bsx.fund('BTC', '0.015');
+    const offer = bsx.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const client = swapClient(p);
+    expect(await client.placeBid(offer, '0.1')).toMatch(/^[0-9a-f]{56}$/);
+    expect(await client.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.001' })).toMatch(/^[0-9a-f]{64}$/);
+    expect(await (await p.api('info')).json()).toMatchObject({ swap: { reachable: true, spending: true } });
+    await s.close();
+
+    const forced = await start({ ...tor(), swap: { spendingOverride: false } });
+    forced.store.updateSettings({ swapSpending: true });
+    const q = await signedIn(forced);
+    await expect(swapClient(q).placeBid(offer, '0.1')).rejects.toThrow('Swap spending is turned off');
+    await forced.close();
+  });
+
+  it('carries nothing but what Swap on DEX asks of BasicSwap', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    s.store.updateSettings({ swapSpending: true });
+    for (const path of ['/json/getcoinseed', '/json/wallets/BTC/createutxo', '/json/revokeoffer/' + 'ab'.repeat(28), '/json/offers/new', '/settings', '/json/../settings', '/shutdown/abc', '/json/wallets/btc', '/json/identities/x']) {
+      const res = await p.relay({ kind: 'swap', url: `http://${BSX_ONION}${path}`, body: '{}' });
+      expect(res.status).toBe(403);
+    }
+    expect(bsxSeen).toHaveLength(0);
+    await s.close();
+  });
+
+  it('goes to an onion address only, and says so when there is no Tor', async () => {
+    const withTor = await start(tor());
+    const p = await signedIn(withTor);
+    for (const url of ['http://127.0.0.1:12700/json/coins', 'https://my-server.local/json/coins', 'http://basicswap.startos:12701/json/coins', 'http://short.onion/json/coins', 'https://xbt.live/json/coins']) {
+      const res = await p.relay({ kind: 'swap', url, method: 'GET' });
+      expect(res.status).toBe(403);
+    }
+    expect(socksAsked).toHaveLength(0);
+    await withTor.close();
+
+    const without = await start();
+    const q = await signedIn(without);
+    const res = await q.relay({ kind: 'swap', url: `http://${BSX_ONION}/json/coins`, method: 'GET' });
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.message).toContain('no Tor proxy');
+    expect(await (await q.api('info')).json()).toMatchObject({ swap: { reachable: false, spending: false } });
+    await without.close();
+  });
+
 });
 
 // ------------------------------------------------------------------------------------------- mining

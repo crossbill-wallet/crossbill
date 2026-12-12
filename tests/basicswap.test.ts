@@ -16,6 +16,7 @@ import {
   bsxTrim,
   bsxUncertain,
   isBsxId,
+  isBsxPath,
   isOnionAddress,
   parseBsxAddress,
   parseTimeline,
@@ -87,6 +88,13 @@ describe('BasicSwap addresses', () => {
     for (const bad of ['', 'ftp://example.com', 'https://user:pw@example.com', 'https://short.onion', 'not an address', 'basicswap://x']) {
       expect(parseBsxAddress(bad)).toBeNull();
     }
+  });
+});
+
+describe('BasicSwap paths', () => {
+  it('knows its own paths from the node’s and Lightning Fork’s', () => {
+    for (const path of ['/login', '/json/coins', '/json/bids/new', '/json/wallets/BTCB2/withdraw']) expect(isBsxPath(path)).toBe(true);
+    for (const path of ['/', '/wallet/cormorant', '/api/v1/wallet', '/api/mining/v1/status', '/json', '/loginx']) expect(isBsxPath(path)).toBe(false);
   });
 });
 

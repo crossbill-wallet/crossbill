@@ -56,7 +56,7 @@ import { matchWallet, parseHardwareKey, type HardwareKey } from '../core/hwkey';
 import { BACKUP_SETTINGS, checkBackupContents, type BackupContents, type BackupWallet } from './backup';
 import { skinIndex, tierFor, SKINS, type Appearance, type FontId, type SkinId } from './look';
 import { errorKind, isNative, ShrikeNative, type TorHealth } from './native';
-import { serverInfo } from './server-api';
+import { serverApi, serverInfo, type ServerInfo } from './server-api';
 import { isServer } from './target';
 import { readJson, removeJson, writeJson } from './storage';
 import { LightningController } from './lightning';
@@ -489,6 +489,8 @@ export class AppModel {
       await this.readyTorForPrice(false, () => undefined);
     },
     viaServer: () => isServer,
+    // Asked afresh each time: the switch is turned on in StartOS while this page stays open
+    ...(isServer ? { spendingAllowed: async () => (await serverApi<ServerInfo>('info')).swap?.spending !== false } : {}),
     inDecoy: () => this.decoy != null,
     confirmPresence: (reason) => this.confirmPresence(reason),
     checkSecondFactor: (code) => this.checkSecondFactor(code),

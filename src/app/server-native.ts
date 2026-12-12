@@ -6,6 +6,7 @@
 // Face ID and the iPhone passcode don't exist in a browser. Signing in to the server is what opens the app, so
 // authenticate() answers yes for a signed-in page. Two-factor still applies to everything it covers on the iPhone.
 
+import { isBsxPath } from '../core/basicswap';
 import { WebPlugin } from '@capacitor/core';
 import type { NativeHttpRequest, NativeHttpResponse, NetworkPath, ShrikeNativePlugin, TorHealth, TorRepairResult, TorStatus, WidgetTrouble } from './native';
 import { serverApi, serverInfo, ServerError } from './server-api';
@@ -24,11 +25,13 @@ class NativeError extends Error {
 }
 
 /** What a request is, as the server sorts it: the node's RPC, the Lightning node's mobile API, the KD Box Dashboard, or the price. */
-export type ServerRequestKind = 'rpc' | 'lightning' | 'mining' | 'price';
+export type ServerRequestKind = 'rpc' | 'lightning' | 'mining' | 'price' | 'swap';
 
 export function requestKind(req: Pick<NativeHttpRequest, 'url' | 'method'>): ServerRequestKind {
   const u = new URL(req.url);
   if (u.pathname.startsWith('/api/mining/') && u.hostname !== PRICE_HOSTNAME) return 'mining';
+  // BasicSwap's own paths (src/core/basicswap.ts). The node's RPC lives at / and /wallet/..., so nothing else starts so
+  if (isBsxPath(u.pathname)) return 'swap';
   if (u.pathname.startsWith('/api/v1/') && u.hostname !== PRICE_HOSTNAME) return 'lightning';
   return req.method === 'GET' ? 'price' : 'rpc';
 }
