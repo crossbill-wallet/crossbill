@@ -1,0 +1,487 @@
+// Swap on DEX's client (src/core/basicswap.ts) against a pretend BasicSwap (tools/bsx-mock): reading addresses and
+// amounts, signing in and signing in again when a session lapses, the order book, bids, Smart Buy, the wallets'
+// lock, withdrawals, and what the client says when an answer is lost after the node acted.
+
+import { describe, expect, it } from 'vitest';
+import {
+  BSX_COOKIE,
+  BsxClient,
+  BsxError,
+  BsxUnreachable,
+  bsxAmount,
+  bsxBidCompleted,
+  bsxBidSettled,
+  bsxMoreThan,
+  bsxShownTicker,
+  bsxUncertain,
+  isBsxId,
+  isOnionAddress,
+  parseBsxAddress,
+  parseTimeline,
+  type BsxHttp,
+  type BsxHttpRequest,
+} from '../src/core/basicswap';
+import { MockBasicSwap } from '../tools/bsx-mock/mock';
+
+const BASE = `https://${'a'.repeat(56)}.onion`;
+const XBT = 22;
+const BTC = 2;
+
+/** A client wired straight to a pretend node, with a few ways for the wire to fail. */
+function setup(o: ConstructorParameters<typeof MockBasicSwap>[0] = {}, password: string | null = 'website-password') {
+  const node = new MockBasicSwap(o);
+  const wire = {
+    sent: [] as BsxHttpRequest[],
+    /** The next request matching this reaches the node, and then its answer is lost */
+    loseAnswerOf: null as RegExp | null,
+    /** The next request matching this never leaves */
+    dropRequestOf: null as RegExp | null,
+    /** The next request matching this is answered by something in front of the node */
+    proxyAnswerFor: null as RegExp | null,
+  };
+  const http: BsxHttp = async (req) => {
+    wire.sent.push(req);
+    const path = req.url.slice(BASE.length);
+    if (!req.url.startsWith(BASE)) throw new Error('wrong host');
+    if (wire.dropRequestOf?.test(path)) {
+      wire.dropRequestOf = null;
+      throw new Error('The request timed out.');
+    }
+    if (wire.proxyAnswerFor?.test(path)) {
+      wire.proxyAnswerFor = null;
+      await node.handle({ method: req.method, path, headers: req.headers, body: req.body });
+      return { status: 502, body: '<html>Bad Gateway</html>' };
+    }
+    const res = await node.handle({ method: req.method, path, headers: req.headers, body: req.body });
+    if (wire.loseAnswerOf?.test(path)) {
+      wire.loseAnswerOf = null;
+      throw new Error('The request timed out.');
+    }
+    return res;
+  };
+  return { node, wire, client: new BsxClient(BASE, http, password) };
+}
+
+describe('BasicSwap addresses', () => {
+  it('takes the HTTPS onion StartOS shows, with or without the scheme', () => {
+    const onion = `${'b'.repeat(56)}.onion`;
+    expect(parseBsxAddress(`https://${onion}`)).toBe(`https://${onion}`);
+    expect(parseBsxAddress(`  https://${onion}/offers?x=1 `)).toBe(`https://${onion}`);
+    expect(parseBsxAddress(onion)).toBe(`https://${onion}`);
+    expect(parseBsxAddress(`http://${onion}:12700`)).toBe(`http://${onion}:12700`);
+    expect(isOnionAddress(`https://${onion}`)).toBe(true);
+  });
+
+  it('takes a home address over HTTPS and refuses plain http anywhere but an onion or this device', () => {
+    expect(parseBsxAddress('https://my-server.local')).toBe('https://my-server.local');
+    expect(parseBsxAddress('https://192.168.1.20:8443/')).toBe('https://192.168.1.20:8443');
+    expect(parseBsxAddress('http://192.168.1.20:12700')).toBeNull();
+    expect(parseBsxAddress('http://127.0.0.1:12700')).toBe('http://127.0.0.1:12700');
+    expect(isOnionAddress('https://my-server.local')).toBe(false);
+  });
+
+  it('refuses what is not an address', () => {
+    for (const bad of ['', 'ftp://example.com', 'https://user:pw@example.com', 'https://short.onion', 'not an address', 'basicswap://x']) {
+      expect(parseBsxAddress(bad)).toBeNull();
+    }
+  });
+});
+
+describe('amounts', () => {
+  it('reads amounts as the node takes them', () => {
+    expect(bsxAmount('0.5')).toBe('0.5');
+    expect(bsxAmount(' .01 ')).toBe('0.01');
+    expect(bsxAmount('1,25')).toBe('1.25');
+    expect(bsxAmount('3.')).toBe('3');
+    expect(bsxAmount('0.00000001')).toBe('0.00000001');
+  });
+
+  it('refuses zero and what is not an amount', () => {
+    for (const bad of ['', '0', '0.000', '-1', '1e3', '1.2.3', '1,000.5', 'abc', '.']) expect(bsxAmount(bad)).toBeNull();
+  });
+
+  it('compares decimals without floating point', () => {
+    expect(bsxMoreThan('0.3', '0.29999999')).toBe(true);
+    expect(bsxMoreThan('0.1', '0.10')).toBe(false);
+    expect(bsxMoreThan('10', '9.99999999')).toBe(true);
+    expect(bsxMoreThan('0.00000001', '0.00000002')).toBe(false);
+  });
+
+  it('shows XBT for the node’s BTCB2', () => {
+    expect(bsxShownTicker('BTCB2')).toBe('XBT');
+    expect(bsxShownTicker('USDC_ARC')).toBe('USDC');
+    expect(bsxShownTicker('btc')).toBe('BTC');
+  });
+});
+
+describe('signing in', () => {
+  it('signs in once, then sends the session as a cookie and never the password again', async () => {
+    const { client, wire } = setup();
+    const coins = await client.coins();
+    await client.balances();
+    expect(coins.find((c) => c.id === XBT)).toMatchObject({ ticker: 'BTCB2', shown: 'XBT', name: 'Bitcoin Blake2b' });
+    const logins = wire.sent.filter((r) => r.url.endsWith('/json/login'));
+    expect(logins).toHaveLength(1);
+    expect(JSON.parse(logins[0].body)).toEqual({ password: 'website-password' });
+    expect(logins[0].headers.Cookie).toBeUndefined();
+    for (const r of wire.sent.filter((x) => !x.url.endsWith('/json/login'))) {
+      expect(r.headers.Cookie).toContain(`${BSX_COOKIE}=`);
+      expect(r.body).not.toContain('website-password');
+      expect(r.headers.Authorization).toBeUndefined();
+    }
+  });
+
+  it('says so when the password is wrong, and holds no session', async () => {
+    const { client } = setup({}, 'not-the-password');
+    const e = await client.coins().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).badPassword).toBe(true);
+    expect(client.signedIn).toBe(false);
+  });
+
+  it('refuses to start without a password', async () => {
+    const { client, wire } = setup({}, null);
+    await expect(client.coins()).rejects.toBeInstanceOf(BsxError);
+    expect(wire.sent).toHaveLength(0);
+  });
+
+  it('does not take an answer that isn’t BasicSwap’s for a sign-in', async () => {
+    const http: BsxHttp = async () => ({ status: 200, body: '{"ok":true}' });
+    const client = new BsxClient(BASE, http, 'pw');
+    await expect(client.coins()).rejects.toThrow(/not as BasicSwap does/);
+  });
+
+  it('signs in again, once, when the session lapsed', async () => {
+    const { client, node, wire } = setup();
+    await client.coins();
+    node.expireSessions();
+    expect(await client.balances()).toHaveLength(6);
+    expect(wire.sent.filter((r) => r.url.endsWith('/json/login'))).toHaveLength(2);
+  });
+
+  it('makes one sign-in serve calls that start together', async () => {
+    const { client, wire } = setup();
+    await Promise.all([client.coins(), client.balances(), client.offers()]);
+    expect(wire.sent.filter((r) => r.url.endsWith('/json/login'))).toHaveLength(1);
+  });
+});
+
+describe('the order book', () => {
+  it('lists offers for a pair, cheapest first, without expired, revoked or own ones', async () => {
+    const { client, node } = setup();
+    const dear = node.addOffer('BTCB2', 'BTC', '0.5', '0.00394');
+    const cheap = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    node.addOffer('BTCB2', 'BTC', '1', '0.001', { own: true });
+    node.addOffer('BTCB2', 'BTC', '1', '0.001', { expired: true });
+    node.addOffer('BTCB2', 'BTC', '1', '0.001', { revoked: true });
+    node.addOffer('BTCB2', 'XMR', '1', '1.1');
+    const book = await client.offers({ coinFrom: XBT, coinTo: BTC });
+    expect(book.map((o) => o.id)).toEqual([cheap, dear]);
+    expect(book[0]).toMatchObject({ coinFrom: 'Bitcoin Blake2b', coinTo: 'Bitcoin', amountFrom: '0.25', rate: '0.00382', amountTo: '0.000955', minBid: '0.01', own: false });
+    expect(isBsxId(book[0].id)).toBe(true);
+  });
+
+  it('reads one offer by its id', async () => {
+    const { client, node } = setup();
+    const id = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    expect((await client.offer(id))?.rate).toBe('0.00382');
+    expect(await client.offer('ab'.repeat(28))).toBeNull();
+    await expect(client.offer('nope')).rejects.toThrow('Not an offer or bid id');
+  });
+});
+
+describe('bids', () => {
+  it('places a bid and finds it among the node’s own bids', async () => {
+    const { client, node } = setup();
+    node.fund('BTC', '0.015');
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const bidId = await client.placeBid(offer, '0.25');
+    const mine = await client.myBids();
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ id: bidId, offerId: offer, amountFrom: '0.25', amountTo: '0.000955', state: 'Sent', planId: null });
+    expect((await client.balances()).find((b) => b.ticker === 'BTC')?.balance).toBe('0.014045');
+  });
+
+  it('gives the node’s own reason when it refuses, and that is not uncertain', async () => {
+    const { client, node } = setup();
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const e = await client.placeBid(offer, '0.25').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).message).toBe('Insufficient funds: Bitcoin');
+    expect((e as BsxError).fromNode).toBe(true);
+    expect(bsxUncertain(e)).toBe(false);
+    expect(await client.myBids()).toHaveLength(0);
+  });
+
+  it('sends nothing for an amount or an id that can’t be right', async () => {
+    const { client, node, wire } = setup();
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    await expect(client.placeBid(offer, '0')).rejects.toThrow('Not an amount');
+    await expect(client.placeBid('xyz', '0.1')).rejects.toThrow('Not an offer or bid id');
+    expect(wire.sent.filter((r) => r.url.includes('/json/bids'))).toHaveLength(0);
+  });
+
+  it('calls a bid uncertain when its answer was lost, and the bid is there to be found', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTC', '0.015');
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    await client.coins();
+    wire.loseAnswerOf = /^\/json\/bids\/new$/;
+    const e = await client.placeBid(offer, '0.1').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxUnreachable);
+    expect(bsxUncertain(e)).toBe(true);
+    expect(wire.sent.filter((r) => r.url.endsWith('/json/bids/new'))).toHaveLength(1);
+    expect((await client.myBids()).map((b) => b.amountFrom)).toEqual(['0.1']);
+  });
+
+  it('calls a bid uncertain when a proxy answered in the node’s place', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTC', '0.015');
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    await client.coins();
+    wire.proxyAnswerFor = /^\/json\/bids\/new$/;
+    const e = await client.placeBid(offer, '0.1').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).status).toBe(502);
+    expect(bsxUncertain(e)).toBe(true);
+  });
+
+  it('does not call a lost read uncertain', async () => {
+    const { client, wire } = setup();
+    await client.coins();
+    wire.dropRequestOf = /^\/json\/walletbalances$/;
+    const e = await client.balances().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxUnreachable);
+    expect(bsxUncertain(e)).toBe(false);
+  });
+
+  it('signs in again and still places the bid once when the session had lapsed', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTC', '0.015');
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    await client.coins();
+    node.expireSessions();
+    await client.placeBid(offer, '0.1');
+    expect(node.bids).toHaveLength(1);
+    expect(wire.sent.filter((r) => r.url.endsWith('/json/bids/new'))).toHaveLength(2);
+  });
+
+  it('follows a bid’s timeline and gives it up', async () => {
+    const { client, node } = setup();
+    node.fund('BTC', '0.015');
+    const offer = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const bidId = await client.placeBid(offer, '0.1');
+    node.advance(bidId, 'Accepted');
+    const line = await client.timeline(bidId);
+    expect(line.filter((e) => e.kind === 'state').map((e) => e.text)).toEqual(['Sent', 'Accepted']);
+    expect(line.some((e) => e.kind === 'event')).toBe(true);
+    await client.abandonBid(bidId);
+    expect((await client.myBids())[0].state).toBe('Abandoned');
+  });
+
+  it('passes on the node’s refusal to give up a swap with coins locked', async () => {
+    const { client, node } = setup();
+    node.fund('BTC', '0.015');
+    const bidId = await client.placeBid(node.addOffer('BTCB2', 'BTC', '0.25', '0.00382'), '0.1');
+    node.advance(bidId, 'Script coin locked');
+    await expect(client.abandonBid(bidId)).rejects.toThrow('Cannot abandon a bid with coins locked');
+  });
+
+  it('knows which of the node’s states are final', () => {
+    for (const s of ['Completed', 'Abandoned', 'Timed-out', 'Expired', 'Failed, refunded', 'Rejected']) expect(bsxBidSettled(s)).toBe(true);
+    for (const s of ['Sent', 'Accepted', 'Script coin locked', 'Error', 'Failed', 'Delaying']) expect(bsxBidSettled(s)).toBe(false);
+    expect(bsxBidCompleted('Completed')).toBe(true);
+    expect(bsxBidCompleted('Failed, refunded')).toBe(false);
+  });
+
+  it('reads a timeline with or without events', () => {
+    expect(parseTimeline('[[20,"Accepted"],[10,"Sent"]]')).toEqual([
+      { at: 10, kind: 'state', text: 'Sent' },
+      { at: 20, kind: 'state', text: 'Accepted' },
+    ]);
+    expect(parseTimeline('[[10,"state","Sent"],[12,"event","Lock tx seen"],["x"]]')).toEqual([
+      { at: 10, kind: 'state', text: 'Sent' },
+      { at: 12, kind: 'event', text: 'Lock tx seen' },
+    ]);
+  });
+});
+
+describe('Smart Buy', () => {
+  function book(node: MockBasicSwap): string[] {
+    node.fund('BTC', '0.015');
+    return [node.addOffer('BTCB2', 'BTC', '0.25', '0.00382'), node.addOffer('BTCB2', 'BTC', '0.15', '0.00387'), node.addOffer('BTCB2', 'BTC', '0.4', '0.00394')];
+  }
+
+  it('plans a buy across the cheapest offers and moves nothing', async () => {
+    const { client, node } = setup();
+    const [a, b, c] = book(node);
+    const plan = await client.plan({ coinFrom: XBT, coinTo: BTC, receive: '0.5' });
+    expect(plan.legs.map((l) => [l.offerId, l.amount])).toEqual([
+      [a, '0.25'],
+      [b, '0.15'],
+      [c, '0.1'],
+    ]);
+    expect(plan).toMatchObject({ totalReceive: '0.5', totalSpend: '0.0019295', unfilled: '0', coinFrom: 'Bitcoin Blake2b', coinTo: 'Bitcoin' });
+    expect(node.bids).toHaveLength(0);
+  });
+
+  it('says what the book could not fill', async () => {
+    const { client, node } = setup();
+    book(node);
+    const plan = await client.plan({ coinFrom: XBT, coinTo: BTC, receive: '1' });
+    expect(plan.totalReceive).toBe('0.8');
+    expect(plan.unfilled).toBe('0.2');
+  });
+
+  it('asks for exactly one target', async () => {
+    const { client, wire } = setup();
+    await expect(client.plan({ coinFrom: XBT, coinTo: BTC })).rejects.toThrow(/one of receive, spend or spendAll/);
+    await expect(client.plan({ coinFrom: XBT, coinTo: BTC, receive: '1', spend: '1' })).rejects.toThrow(/one of receive, spend or spendAll/);
+    expect(wire.sent).toHaveLength(0);
+  });
+
+  it('places a plan’s bids under one plan id', async () => {
+    const { client, node } = setup();
+    book(node);
+    const plan = await client.plan({ coinFrom: XBT, coinTo: BTC, receive: '0.5' });
+    const done = await client.placePlan(plan.legs);
+    expect(done.placed).toHaveLength(3);
+    expect(done.failed).toHaveLength(0);
+    const mine = await client.myBids();
+    expect(mine).toHaveLength(3);
+    expect(new Set(mine.map((b) => b.planId))).toEqual(new Set([done.planId]));
+    expect(mine[0].planTarget).toBe('0.5');
+  });
+
+  it('reports the parts that failed beside the ones placed, and joins a second try to the same buy', async () => {
+    const { client, node } = setup();
+    const [, b] = book(node);
+    const plan = await client.plan({ coinFrom: XBT, coinTo: BTC, receive: '0.5' });
+    node.refuseBidsOn.add(b);
+    const done = await client.placePlan(plan.legs);
+    expect(done.placed).toHaveLength(2);
+    expect(done.failed).toEqual([{ offerId: b, amount: '0.15', error: 'Offer has no remaining amount' }]);
+    const again = await client.placePlan([{ offerId: b, amount: '0.15' }], { planId: done.planId });
+    expect(again.planId).toBe(done.planId);
+    expect(node.bids.filter((x) => x.planId === done.planId)).toHaveLength(3);
+  });
+
+  it('calls a plan uncertain when its answer was lost, with the bids there to be found', async () => {
+    const { client, node, wire } = setup();
+    book(node);
+    const plan = await client.plan({ coinFrom: XBT, coinTo: BTC, receive: '0.5' });
+    wire.loseAnswerOf = /^\/json\/bids\/bulk$/;
+    const e = await client.placePlan(plan.legs).catch((x: unknown) => x);
+    expect(bsxUncertain(e)).toBe(true);
+    expect(await client.myBids()).toHaveLength(3);
+  });
+});
+
+describe('the wallets’ lock', () => {
+  it('sees closed wallets, and reads that as locked and not as a failure', async () => {
+    const { client } = setup({ locked: true });
+    expect(await client.walletsOpen()).toBe(false);
+    const e = await client.offers().catch((x: unknown) => x);
+    expect((e as BsxError).locked).toBe(true);
+    const w = await client.wallet('BTC').catch((x: unknown) => x);
+    expect((w as BsxError).locked).toBe(true);
+  });
+
+  it('opens them by signing in at the StartOS package’s page, sending the password nowhere else', async () => {
+    const { client, wire } = setup({ locked: true });
+    await client.openWalletsBySigningIn();
+    expect(await client.walletsOpen()).toBe(true);
+    const form = wire.sent.find((r) => r.url.endsWith('/login') && !r.url.endsWith('/json/login'))!;
+    expect(form.headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+    expect(form.body).toBe('password=website-password&unlock_wallets=1');
+  });
+
+  it('finds them still closed on a BasicSwap without that page, and opens them with the wallet password', async () => {
+    const { client } = setup({ locked: true, startosSignIn: false });
+    await client.openWalletsBySigningIn();
+    expect(await client.walletsOpen()).toBe(false);
+    await expect(client.openWallets('wrong')).rejects.toThrow('Invalid password');
+    await client.openWallets('wallet-password');
+    expect(await client.walletsOpen()).toBe(true);
+  });
+
+  it('closes them again', async () => {
+    const { client } = setup();
+    await client.closeWallets();
+    expect(await client.walletsOpen()).toBe(false);
+  });
+});
+
+describe('wallets and withdrawals', () => {
+  it('reads every balance and one wallet’s deposit address', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '1.25');
+    node.fund('XMR', '2.4');
+    const all = await client.balances();
+    expect(all.map((b) => b.shown)).toEqual(['BTC', 'LTC', 'XMR', 'ETH', 'USDC', 'XBT']);
+    expect(all.find((b) => b.ticker === 'BTCB2')).toMatchObject({ balance: '1.25', name: 'Bitcoin Blake2b', locked: false, haveData: true });
+    expect(await client.wallet('BTCB2')).toMatchObject({ balance: '1.25', depositAddress: 'pretend-btcb2-address', expectedSeed: true });
+  });
+
+  it('reads prices in dollars by the node’s ticker', async () => {
+    const { client } = setup();
+    expect(await client.prices(['BTCB2', 'BTC'])).toEqual({ BTCB2: '184.2', BTC: '48180' });
+    expect(await client.prices([])).toEqual({});
+  });
+
+  it('withdraws XBT with the fee taken from the amount or not, as asked', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '1.25');
+    const txid = await client.withdraw({ ticker: 'BTCB2', address: 'bc1qexample', amount: '0.25', feeFromAmount: true });
+    expect(txid).toMatch(/^[0-9a-f]{64}$/);
+    expect(node.withdrawals[0].body).toEqual({ address: 'bc1qexample', value: '0.25', subfee: true });
+    await client.withdraw({ ticker: 'btcb2', address: 'bc1qexample', amount: '0.5' });
+    expect(node.withdrawals[1].body).toEqual({ address: 'bc1qexample', value: '0.5', subfee: false });
+    expect((await client.wallet('BTCB2')).balance).toBe('0.5');
+  });
+
+  it('sweeps Monero, or sends an amount of it', async () => {
+    const { client, node } = setup();
+    node.fund('XMR', '2.4');
+    await client.withdraw({ ticker: 'XMR', address: '4Aexample', amount: '0.4' });
+    expect(node.withdrawals[0].body).toEqual({ address: '4Aexample', sweepall: false, value: '0.4' });
+    await client.withdraw({ ticker: 'XMR', address: '4Aexample', all: true });
+    expect(node.withdrawals[1].body).toEqual({ address: '4Aexample', sweepall: true });
+    expect((await client.wallet('XMR')).balance).toBe('0');
+  });
+
+  it('sends Litecoin from its ordinary balance', async () => {
+    const { client, node } = setup();
+    node.fund('LTC', '3');
+    await client.withdraw({ ticker: 'LTC', address: 'ltc1qexample', amount: '1' });
+    expect(node.withdrawals[0].body).toEqual({ address: 'ltc1qexample', value: '1', subfee: false, type_from: 'plain' });
+  });
+
+  it('sends nothing for an address or amount that can’t be right', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTC', '1');
+    await expect(client.withdraw({ ticker: 'BTC', address: '  ', amount: '0.1' })).rejects.toThrow('Not an address');
+    await expect(client.withdraw({ ticker: 'BTC', address: 'bc1q two words', amount: '0.1' })).rejects.toThrow('Not an address');
+    await expect(client.withdraw({ ticker: 'BTC', address: 'bc1qexample' })).rejects.toThrow('Not an amount');
+    await expect(client.withdraw({ ticker: '../x', address: 'bc1qexample', amount: '0.1' })).rejects.toThrow('Not a coin');
+    expect(wire.sent.filter((r) => r.url.includes('/withdraw'))).toHaveLength(0);
+  });
+
+  it('calls a withdrawal uncertain when its answer was lost, and sends it only once', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTC', '1');
+    await client.coins();
+    wire.loseAnswerOf = /\/withdraw$/;
+    const e = await client.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.4' }).catch((x: unknown) => x);
+    expect(bsxUncertain(e)).toBe(true);
+    expect(node.withdrawals).toHaveLength(1);
+    expect((await client.wallet('BTC')).balance).toBe('0.6');
+  });
+
+  it('gives the node’s refusal of a withdrawal as certain', async () => {
+    const { client } = setup();
+    const e = await client.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.4' }).catch((x: unknown) => x);
+    expect((e as BsxError).message).toBe('Insufficient funds');
+    expect(bsxUncertain(e)).toBe(false);
+  });
+});
