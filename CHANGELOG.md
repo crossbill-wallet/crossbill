@@ -1,5 +1,23 @@
 # Changes
 
+## 0.7.0
+
+New:
+
+- **Swap on DEX, on the Market tab.** A button under the chart opens your own [BasicSwap](https://github.com/basicswap/basicswap), the decentralized exchange that swaps coins between people with no one in the middle, without leaving Crossbill. It is built for [BasicSwap on StartOS](https://github.com/connorslab/basicswap-startos) from Connor's Lab, which trades XBT on the BLAKE2b chain. BasicSwap holds the coins and runs every swap; Crossbill shows its order book, your swaps and its wallets, and tells it what to do.
+- **Buy.** Choose the coin to buy (XBT to begin with) and the coin to pay with. **Plan my buy** is BasicSwap's Smart Buy: say how much you want, and BasicSwap plans the cheapest set of offers to fill it. Crossbill shows the plan, with what it pays and receives, before anything is placed, and plans again if the plan is more than 90 seconds old. **Browse offers** lists the offers, cheapest first, each with its rate, size and time left, to bid on one yourself.
+- **Activity.** Your bids and swaps, newest first. Each opens to its steps as BasicSwap takes them, and a swap that hasn't settled can be abandoned there.
+- **Wallets.** The balance of every coin your BasicSwap holds, in coins and US dollars. Each wallet opens to a deposit address with its QR code, and **Withdraw**, to any address, with Max.
+- **Every bid, Smart Buy and withdrawal ends on one confirm screen,** with the two-factor code when it's on, then Face ID or the app PIN. Each is sent once and written down first. When the answer doesn't come back, Crossbill says it doesn't know whether BasicSwap got it, and sends nothing more until you've checked: BasicSwap has no way to ask about one request, so Crossbill never sends one twice.
+- **Leaving and coming back.** Swap on DEX keeps the tab bar on its first screen, and a swipe from the left edge goes back one screen. Any way out asks **Leave Swap on DEX?** first. The screen you were on and what you had typed are kept for when you return, such as after copying a receive address from the Wallet tab, until Crossbill locks or closes.
+- **Pairing** takes two things from StartOS: BasicSwap's Tor address (BasicSwap, Interfaces) and its website password (BasicSwap, Actions, Show website password). Crossbill reaches the onion through Tor, from anywhere. That password can do everything BasicSwap's own page can, withdrawals included; see [SECURITY.md](SECURITY.md). Settings, Swap on DEX shows the pairing and unpairs.
+- **On StartOS too.** Crossbill on StartOS has the same button and screens. Its server reaches BasicSwap's onion through the Tor installed on your Start9, passes on only the calls Swap on DEX makes, and refuses bids and withdrawals until **Swap spending** is turned on for it (`npm run server -- swap-spending on`, or the package's action). See [docs/server.md](docs/server.md).
+
+Changed:
+
+- Crossbill 0.7.0 for iPhone is build 12.
+- The coin icons in Swap on DEX are BasicSwap's own files, unchanged (see `public/coins/CREDITS.txt`).
+
 ## 0.6.0
 
 New:
