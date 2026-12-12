@@ -2432,3 +2432,297 @@ svg.step-mark.failed path {
 .scanner [hidden] {
   display: none !important;
 }
+
+/* ------------------------------------------------------------ Swap on DEX
+   A level down from the Market tab, with more to choose from than the tabs have, so its targets are larger than
+   elsewhere: rows 72 points, buttons 56, and room between neighbours. */
+
+/* The way in, under the Market tab's chart */
+.btn.swap-open {
+  min-height: 60px;
+  font-size: var(--t-lg);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.swap-band {
+  padding-bottom: 14px;
+}
+
+.swap-band h1 {
+  margin: 2px 0 6px;
+  font-size: var(--t-xl);
+  line-height: 1.15;
+}
+
+.swap-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-left: -4px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: none;
+  color: var(--on-mask);
+  font-size: var(--t-md);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.segmented.swap-seg {
+  margin-bottom: 20px;
+  border-radius: 12px;
+}
+
+.segmented.swap-seg button {
+  min-height: 46px;
+  border-radius: 9px;
+}
+
+select.swap-pick {
+  min-height: 56px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.swap-summary {
+  margin: 4px 0 14px;
+}
+
+.btn.swap-wide {
+  width: 100%;
+  min-height: 56px;
+}
+
+.swap-gap {
+  margin-top: 14px;
+}
+
+.banner .btn.swap-gap {
+  width: 100%;
+}
+
+.swap-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: -6px 0 20px;
+}
+
+.swap-two .btn {
+  min-height: 52px;
+}
+
+/* One offer or one swap: a whole card to tap, never a small control inside a row */
+.swap-card {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  margin-bottom: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--t-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.swap-card .line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.swap-card .title {
+  font-weight: 700;
+  min-width: 0;
+}
+
+.swap-card .meta {
+  display: block;
+  margin-top: 4px;
+  color: var(--slate);
+  font-size: var(--t-sm);
+}
+
+.swap-card .go {
+  flex: none;
+  color: var(--slate);
+}
+
+.swap-card .pill {
+  flex: none;
+  margin-left: 0;
+  padding: 4px 10px;
+}
+
+/* BasicSwap's wallets, one tall row each */
+.swap-rows {
+  margin-bottom: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.swap-rows .row {
+  min-height: 72px;
+  padding: 12px 16px;
+}
+
+.swap-rows .row:last-child {
+  border-bottom: 0;
+}
+
+.swap-coin {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: contain;
+}
+
+.swap-coin.letters {
+  display: grid;
+  place-items: center;
+  background: var(--ink);
+  color: var(--ash);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.swap-amount {
+  flex: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.swap-amount .meta {
+  color: var(--slate);
+  font-size: var(--t-xs);
+}
+
+.swap-facts div {
+  min-height: 48px;
+}
+
+.swap-h {
+  margin: 4px 0 10px;
+  font-size: var(--t-md);
+}
+
+.swap-address {
+  margin: 0 0 14px;
+  font-size: var(--t-sm);
+  text-align: center;
+  word-break: break-all;
+}
+
+/* Where a swap stands, then its steps in order */
+.swap-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 56px;
+  margin-bottom: 16px;
+  padding: 0 16px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--paper);
+  font-weight: 700;
+}
+
+.swap-state .pill {
+  margin-left: 0;
+  padding: 4px 10px;
+}
+
+.swap-steps {
+  margin: 0;
+  padding: 2px 16px;
+  list-style: none;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--paper);
+}
+
+.swap-steps li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.swap-steps li:last-child {
+  border-bottom: 0;
+}
+
+.swap-steps .dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.swap-steps .event .dot {
+  background: none;
+  border: 2px solid var(--slate);
+}
+
+.swap-steps .what {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+}
+
+.swap-steps .event .what {
+  font-weight: 400;
+  color: var(--slate);
+}
+
+.swap-steps .when {
+  flex: none;
+  color: var(--slate);
+  font-size: var(--t-sm);
+}
+
+/* "Leave Swap on DEX?": in the middle of the screen, with two full-width answers a thumb apart */
+.scrim.swap-leave-scrim {
+  align-items: center;
+  padding: var(--pad);
+}
+
+.swap-leave {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px 20px 20px;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  background: var(--ash);
+  box-shadow: 0 12px 40px #00000059;
+}
+
+.swap-leave h2 {
+  margin: 0 0 8px;
+  font-size: var(--t-lg);
+}
+
+.swap-leave p {
+  margin: 0 0 20px;
+}
+
+.swap-leave .btn {
+  width: 100%;
+  min-height: 56px;
+}
+
+.swap-leave .btn + .btn {
+  margin-top: 12px;
+}

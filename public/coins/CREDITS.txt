@@ -1,0 +1,4 @@
+The coin icons in this folder are copied unchanged from BasicSwap
+(https://github.com/basicswap/basicswap, basicswap/static/images/coins, by way of
+https://github.com/connorslab/basicswap), which is MIT licensed. Each file is named here for the
+ticker BasicSwap gives the coin. The logos themselves belong to their projects.

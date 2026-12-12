@@ -19,6 +19,7 @@ import { FaceIdGlyph, PinPad, PinScreen, PinSheet } from './Pin';
 import { BackupScreen, RestoreBackup } from './Backup';
 import { HardwareScreen, KruxLink, KruxSignScreen, useResumeKrux } from './Krux';
 import { LightningPair, LightningReceive, LightningSend, LightningSettings, LightningTab } from './Lightning';
+import { SwapArea, SwapPair, SwapSettings } from './Swap';
 
 /** When the page started, so the first lock screen after launch can hold the bird a little longer. */
 const BOOT = Date.now();
@@ -167,6 +168,12 @@ function Current({ route }: { route: Route }) {
       return <MiningPair />;
     case 'mining-settings':
       return <MiningSettings />;
+    case 'swap':
+      return <SwapArea />;
+    case 'swap-pair':
+      return <SwapPair />;
+    case 'swap-settings':
+      return <SwapSettings />;
     case 'contacts':
       return <Contacts />;
     case 'settings':
@@ -231,7 +238,10 @@ function useWidgetLinks() {
 
 function Stack() {
   const nav = useNav();
+  const app = useApp();
   const route = nav.stack[nav.stack.length - 1];
+  // Swap on DEX sits a level down from the Market tab, and keeps the tab bar up on its first screen
+  const swapHome = route.name === 'swap' && app.swap.paired && app.swap.place.screen === 'home';
   useStatusBar(route.name === 'home');
   useWidgetLinks();
   useResumeKrux();
@@ -239,7 +249,7 @@ function Stack() {
   return (
     <>
       <Current route={route} />
-      {nav.stack.length === 1 && <TabBar />}
+      {(nav.stack.length === 1 || swapHome) && <TabBar />}
     </>
   );
 }

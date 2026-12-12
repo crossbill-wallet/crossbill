@@ -101,6 +101,9 @@ export type Route =
   | { name: 'mining' }
   | { name: 'mining-pair' }
   | { name: 'mining-settings' }
+  | { name: 'swap' }
+  | { name: 'swap-pair' }
+  | { name: 'swap-settings' }
   | { name: 'contacts' }
   | { name: 'settings' }
   | { name: 'settings-group'; group: SettingsGroupId }
@@ -362,7 +365,9 @@ export function TabBar() {
           key={t.name}
           aria-current={current === t.name ? 'page' : undefined}
           onClick={() => {
-            if (current === t.name) window.scrollTo({ top: 0, behavior: 'smooth' });
+            // Inside Swap on DEX every tab is a way out, the Market tab it sits under included, so each one asks first
+            if (nav.stack[nav.stack.length - 1].name === 'swap') app.swap.askToLeave(t.name);
+            else if (current === t.name) window.scrollTo({ top: 0, behavior: 'smooth' });
             else nav.reset({ name: t.name });
           }}
         >
