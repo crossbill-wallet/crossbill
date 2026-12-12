@@ -19,7 +19,7 @@ import { Auth, ensurePassword, INITIAL_PASSWORD_FILE } from './auth.ts';
 import type { ServerConfig } from './config.ts';
 import { forward, ForwardError, isOnion } from './forward.ts';
 import { loginPage, notBuiltPage } from './login-page.ts';
-import { checkRpcBody, LIGHTNING_HEADERS, LIGHTNING_SPENDING, lightningPath, MINING_HEADERS, miningPath, paymentsOffAnswer, PolicyError, pricePath, rpcPath } from './policy.ts';
+import { checkRpcBody, LIGHTNING_HEADERS, LIGHTNING_SPENDING, lightningPath, MINING_HEADERS, miningPath, paymentsOffAnswer, PolicyError, pricePath, rpcPath, SWAP_HEADERS, SWAP_ONION, swapPath, swapSpendingOffAnswer } from './policy.ts';
 import { DataStore, StoreError } from './store.ts';
 
 const COOKIE = 'crossbill_session';
@@ -120,7 +120,7 @@ function sessionCookie(req: IncomingMessage, token: string | null): string {
 
 /** What the page asks the server to send on its behalf (src/app/server-native.ts). */
 interface HttpAsk {
-  kind: 'rpc' | 'lightning' | 'price' | 'mining';
+  kind: 'rpc' | 'lightning' | 'price' | 'mining' | 'swap';
   url: string;
   method: 'GET' | 'POST';
   headers: Record<string, string>;
@@ -134,7 +134,7 @@ interface HttpAsk {
 function checkAsk(v: unknown): HttpAsk {
   const a = v as Partial<HttpAsk> | null;
   if (!a || typeof a !== 'object') throw new HttpError(400, 'bad-request', 'Not a request');
-  if (a.kind !== 'rpc' && a.kind !== 'lightning' && a.kind !== 'price' && a.kind !== 'mining') throw new HttpError(400, 'bad-request', 'Not a kind of request the server makes');
+  if (a.kind !== 'rpc' && a.kind !== 'lightning' && a.kind !== 'price' && a.kind !== 'mining' && a.kind !== 'swap') throw new HttpError(400, 'bad-request', 'Not a kind of request the server makes');
   if (typeof a.url !== 'string' || (a.method !== 'GET' && a.method !== 'POST')) throw new HttpError(400, 'bad-request', 'Not a request');
   const headers: Record<string, string> = {};
   for (const [k, val] of Object.entries(a.headers ?? {})) if (typeof val === 'string') headers[k.toLowerCase()] = val;
@@ -190,6 +190,10 @@ export interface CrossbillServer {
 
 export function paymentsOn(config: ServerConfig, store: DataStore): boolean {
   return config.lightning.paymentsOverride ?? store.settings().lightningPayments;
+}
+
+export function swapSpendingOn(config: ServerConfig, store: DataStore): boolean {
+  return config.swap.spendingOverride ?? store.settings().swapSpending;
 }
 
 export function createHandler(config: ServerConfig, store: DataStore, auth: Auth): (req: IncomingMessage, res: ServerResponse) => void {
@@ -264,6 +268,27 @@ export function createHandler(config: ServerConfig, store: DataStore, auth: Auth
       });
       return { status: r.status, body: r.body };
     }
+    if (ask.kind === 'swap') {
+      // The person's BasicSwap, at its onion through Tor, as the iPhone reaches it. BasicSwap's own gateway
+      // answers only at its registered addresses, so there is no way to it inside the Start9 yet
+      if (!SWAP_ONION.test(url.hostname) || (url.protocol !== 'https:' && url.protocol !== 'http:')) throw new PolicyError('Swap on DEX reaches BasicSwap at its onion address only');
+      if (!config.tor) throw new ForwardError('BasicSwap is reached at its onion address, and this server has no Tor proxy. Install Tor on your Start9.', 'network');
+      const { path, spends } = swapPath(url.pathname);
+      if (spends && !swapSpendingOn(config, store)) return swapSpendingOffAnswer();
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(ask.headers)) if (SWAP_HEADERS.has(k)) headers[k] = v;
+      const r = await forward({
+        url: new URL(`${url.protocol}//${url.host}${path}`),
+        method: ask.method,
+        headers,
+        body: ask.method === 'POST' ? ask.body : '',
+        timeoutMs: ask.timeoutMs,
+        socks: config.tor,
+        ca: null,
+        maxBytes: 16 * 1024 * 1024,
+      });
+      return { status: r.status, body: r.body };
+    }
     // The price
     if (ask.method !== 'GET') throw new PolicyError('The price is asked for with GET only');
     pricePath(url);
@@ -283,6 +308,7 @@ export function createHandler(config: ServerConfig, store: DataStore, auth: Auth
         tor: config.tor != null,
         lightning: { reachable: config.lightning.url != null || config.tor != null, payments: paymentsOn(config, store) },
         mining: { reachable: config.mining.url != null || config.tor != null },
+        swap: { reachable: config.tor != null, spending: swapSpendingOn(config, store) },
       });
     }
     if (path === '/api/logout' && method === 'POST') {

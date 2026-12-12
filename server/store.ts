@@ -31,6 +31,8 @@ export class StoreError extends Error {
 
 export interface ServerSettings {
   lightningPayments: boolean;
+  /** Swap on DEX may bid and withdraw from this server. Off: it reads only */
+  swapSpending: boolean;
 }
 
 function writeAtomic(path: string, data: string, mode: number): void {
@@ -127,7 +129,7 @@ export class DataStore {
 
   settings(): ServerSettings {
     const s = readJsonFile<Partial<ServerSettings>>(this.path('server-settings.json'));
-    return { lightningPayments: s?.lightningPayments === true };
+    return { lightningPayments: s?.lightningPayments === true, swapSpending: s?.swapSpending === true };
   }
 
   updateSettings(patch: Partial<ServerSettings>): ServerSettings {

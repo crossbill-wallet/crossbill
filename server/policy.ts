@@ -102,6 +102,60 @@ export function miningPath(pathname: string): string {
 /** Headers passed on to the KD Box Dashboard. Anything else from the page is dropped. */
 export const MINING_HEADERS: ReadonlySet<string> = new Set(['accept', 'authorization', 'content-type']);
 
+// ------------------------------------------------------------------------------------------- Swap on DEX
+//
+// BasicSwap has one password and no narrower key, so on this server the list below is the narrowing: the page can
+// ask BasicSwap only what Swap on DEX asks (src/core/basicswap.ts). Its seed export, its settings, its offers and
+// every other page of it stay out of the page's reach, whatever script runs there.
+
+/** A v3 onion, the only kind of address the server will carry Swap on DEX requests to. */
+export const SWAP_ONION = /^[a-z2-7]{56}\.onion$/;
+
+const SWAP_ID = '[0-9a-f]{56}';
+const SWAP_TICKER = '[A-Z0-9_]{2,16}';
+
+/** Reading, and signing in. GET or POST as BasicSwap takes them. */
+const SWAP_READS: readonly RegExp[] = [
+  /^\/login$/,
+  /^\/json\/login$/,
+  /^\/json\/coins$/,
+  /^\/json\/offers$/,
+  new RegExp(`^/json/offers/${SWAP_ID}$`),
+  /^\/json\/sentbids$/,
+  /^\/json\/bids\/plan$/,
+  new RegExp(`^/json/bids/${SWAP_ID}/states$`),
+  /^\/json\/walletbalances$/,
+  new RegExp(`^/json/wallets/${SWAP_TICKER}$`),
+  /^\/json\/coinprices$/,
+  /^\/json\/unlock$/,
+  /^\/json\/lock$/,
+];
+
+/** What moves coins or gives a swap up. These go through only while Swap spending is on for this server. */
+const SWAP_SPENDS: readonly RegExp[] = [/^\/json\/bids\/new$/, /^\/json\/bids\/bulk$/, new RegExp(`^/json/wallets/${SWAP_TICKER}/withdraw$`), new RegExp(`^/json/bids/${SWAP_ID}$`)];
+
+/** The BasicSwap path the page asked for, checked, and whether it is one that spends. */
+export function swapPath(pathname: string): { path: string; spends: boolean } {
+  if (SWAP_READS.some((r) => r.test(pathname))) return { path: pathname, spends: false };
+  if (SWAP_SPENDS.some((r) => r.test(pathname))) return { path: pathname, spends: true };
+  throw new PolicyError('Not a call Swap on DEX makes of BasicSwap');
+}
+
+/**
+ * The answer the page gets for a bid or a withdrawal while spending is off: an error in BasicSwap's own form
+ * ({ error } with status 200), which the app takes as the node's refusal, so it knows nothing was sent and
+ * keeps no "no answer came back" note for it.
+ */
+export function swapSpendingOffAnswer(): { status: number; body: string } {
+  return {
+    status: 200,
+    body: JSON.stringify({ error: 'Swap spending is turned off for Crossbill on this server. Turn on Swap spending in Crossbill’s actions on StartOS to bid or withdraw from here.' }),
+  };
+}
+
+/** Headers passed on to BasicSwap. The session travels as a cookie; anything else from the page is dropped. */
+export const SWAP_HEADERS: ReadonlySet<string> = new Set(['accept', 'content-type', 'cookie']);
+
 /** The price comes from this host only (src/core/price.ts), and only its public API. */
 export const PRICE_HOST = 'xbt.live';
 

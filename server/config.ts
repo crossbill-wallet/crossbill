@@ -45,6 +45,10 @@ export interface ServerConfig {
     /** The KD Box Dashboard, reached through StartOS. Null: only an onion, through Tor */
     url: URL | null;
   };
+  swap: {
+    /** Set: Swap on DEX spending is on or off whatever the server's own setting says */
+    spendingOverride: boolean | null;
+  };
   /** A Tor SOCKS proxy, for onion addresses and the price through Tor. Null: no Tor */
   tor: SocksProxy | null;
   /** RPC methods to allow besides the ones the app calls */
@@ -132,6 +136,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     },
     mining: {
       url: parseUrl('CROSSBILL_KDBOX_URL', env.CROSSBILL_KDBOX_URL, false),
+    },
+    swap: {
+      spendingOverride: onOff('CROSSBILL_SWAP_SPENDING', env.CROSSBILL_SWAP_SPENDING),
     },
     tor: parseSocks(env.CROSSBILL_TOR_SOCKS),
     extraRpcMethods: (env.CROSSBILL_RPC_EXTRA_METHODS ?? '')

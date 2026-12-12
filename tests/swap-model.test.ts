@@ -20,6 +20,8 @@ function setup(o: { node?: ConstructorParameters<typeof MockBasicSwap>[0]; serve
     changes: 0,
     /** The node can't be reached at all */
     down: false,
+    /** The StartOS server's Swap spending switch */
+    serverSpending: false,
     /** The next request matching this reaches the node, and then its answer is lost */
     loseAnswerOf: null as RegExp | null,
     /** Two-factor is on, and this is the code that passes */
@@ -51,6 +53,7 @@ function setup(o: { node?: ConstructorParameters<typeof MockBasicSwap>[0]; serve
     torAvailable: () => o.tor ?? true,
     ensureTor: async () => void world.torStarts++,
     viaServer: () => o.server ?? false,
+    ...(o.server ? { spendingAllowed: async () => world.serverSpending } : {}),
     inDecoy: () => world.decoy,
     confirmPresence: async (reason) => {
       world.asked.push(reason);
@@ -119,13 +122,36 @@ describe('pairing', () => {
     expect(world.sent).toHaveLength(0);
   });
 
-  it('lets the StartOS server carry requests to any address, without Tor on this side', async () => {
+  it('hands the onion to the StartOS server to reach, with no Tor on this side', async () => {
     const { swap, world } = setup({ server: true, tor: false });
-    await swap.pair('https://my-server.local', 'website-password');
+    await swap.pair(ONION, 'website-password');
     await swap.refresh();
     expect(swap.paired).toBe(true);
-    expect(world.sent.every((s) => !s.tor)).toBe(true);
+    expect(world.sent.length).toBeGreaterThan(0);
+    expect(world.sent.every((s) => !s.tor && s.req.url.startsWith(ONION))).toBe(true);
     expect(world.torStarts).toBe(0);
+  });
+
+  it('says when the StartOS server’s Swap spending is off, and notices when it is turned on', async () => {
+    const { swap, world } = setup({ server: true, tor: false });
+    await swap.pair(ONION, 'website-password');
+    await swap.refresh();
+    await Promise.resolve();
+    expect(swap.state.spendingOff).toBe(true);
+    world.serverSpending = true;
+    await swap.refresh();
+    await Promise.resolve();
+    expect(swap.state.spendingOff).toBe(false);
+    // The iPhone has no such switch
+    const phone = await paired();
+    expect(phone.swap.state.spendingOff).toBe(false);
+  });
+
+  it('takes the onion address only on the StartOS server too', async () => {
+    const { swap, world } = setup({ server: true, tor: false });
+    await expect(swap.pair('https://my-server.local', 'website-password')).rejects.toThrow(/ending in \.onion/);
+    await expect(swap.pair('http://127.0.0.1:12700', 'website-password')).rejects.toThrow(/ending in \.onion/);
+    expect(world.sent).toHaveLength(0);
   });
 
   it('comes back paired after a restart, reading the password from the Keychain only when it is needed', async () => {

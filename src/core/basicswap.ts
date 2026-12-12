@@ -25,6 +25,11 @@
 
 export const BSX_COOKIE = 'basicswap_session_id';
 
+/** Whether a path is one of BasicSwap's that this client asks for: its sign-in, or anything under /json. */
+export function isBsxPath(pathname: string): boolean {
+  return pathname === '/login' || pathname.startsWith('/json/');
+}
+
 /** Time one read is given before it counts as lost. Tor's extra hops are the caller's to add. */
 export const BSX_READ_MS = 60_000;
 /** Opening the wallets decrypts every one of them, which is slow for Monero. */

@@ -15,6 +15,12 @@ export interface ServerInfo {
     /** Paying is turned on for this server. Off, only balances, invoices and receiving work */
     payments: boolean;
   };
+  swap?: {
+    /** The server can reach a BasicSwap: at its onion, through Tor */
+    reachable: boolean;
+    /** Bids and withdrawals are turned on for this server. Off, Swap on DEX reads only */
+    spending: boolean;
+  };
 }
 
 export class ServerError extends Error {
