@@ -2732,3 +2732,67 @@ select.swap-pick {
 .swap-leave .btn + .btn {
   margin-top: 12px;
 }
+
+/* Amounts typed in Swap on DEX: large enough to read back before sending */
+.input.swap-big {
+  min-height: 56px;
+  font-size: var(--t-lg);
+}
+
+.swap-with-max {
+  display: flex;
+  gap: 12px;
+}
+
+.swap-with-max .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.swap-with-max .btn {
+  flex: none;
+  width: 88px;
+  min-height: 56px;
+}
+
+/* What just happened, with one way to put it away */
+.banner.swap-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.banner.swap-notice span {
+  flex: 1;
+  min-width: 0;
+}
+
+.banner.swap-notice .btn {
+  flex: none;
+  width: 72px;
+  min-height: 44px;
+}
+
+/* Set apart from what is above it: giving up a swap, sending coins out */
+.swap-apart {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rule);
+}
+
+.swap-apart .btn.danger {
+  min-height: 56px;
+}
+
+/* A plan's parts: the same card as a swap's steps, without the dots */
+.swap-legs li {
+  min-height: 64px;
+}
+
+.swap-legs .leg-meta {
+  display: block;
+  margin-top: 2px;
+  color: var(--slate);
+  font-size: var(--t-sm);
+  font-weight: 400;
+}

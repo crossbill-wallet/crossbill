@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { BSX_COOKIE, type BsxHttpRequest } from '../src/core/basicswap';
-import { SWAP_FILE, SWAP_PASSWORD_KEY, SwapController, type SwapHost } from '../src/app/swap';
+import { SWAP_FILE, SWAP_PASSWORD_KEY, SWAP_PLAN_FRESH_MS, SWAP_UNSURE_FILE, SwapController, type SwapHost } from '../src/app/swap';
 import { MockBasicSwap } from '../tools/bsx-mock/mock';
 
 const ONION = `https://${'a'.repeat(56)}.onion`;
@@ -20,6 +20,14 @@ function setup(o: { node?: ConstructorParameters<typeof MockBasicSwap>[0]; serve
     changes: 0,
     /** The node can't be reached at all */
     down: false,
+    /** The next request matching this reaches the node, and then its answer is lost */
+    loseAnswerOf: null as RegExp | null,
+    /** Two-factor is on, and this is the code that passes */
+    code: null as string | null,
+    /** Face ID says no */
+    refusePresence: false,
+    /** Each approval asked for, in order */
+    asked: [] as string[],
     now: 1_797_000_000_000,
   };
   const host: SwapHost = {
@@ -27,7 +35,12 @@ function setup(o: { node?: ConstructorParameters<typeof MockBasicSwap>[0]; serve
       world.sent.push({ req, tor });
       if (world.down) throw new Error('The request timed out.');
       const u = new URL(req.url);
-      return node.handle({ method: req.method, path: u.pathname + u.search, headers: req.headers, body: req.body });
+      const res = await node.handle({ method: req.method, path: u.pathname + u.search, headers: req.headers, body: req.body });
+      if (world.loseAnswerOf?.test(u.pathname)) {
+        world.loseAnswerOf = null;
+        throw new Error('The request timed out.');
+      }
+      return res;
     },
     vaultGet: async (key) => world.vault.get(key) ?? null,
     vaultSet: async (key, value) => void world.vault.set(key, value),
@@ -39,6 +52,13 @@ function setup(o: { node?: ConstructorParameters<typeof MockBasicSwap>[0]; serve
     ensureTor: async () => void world.torStarts++,
     viaServer: () => o.server ?? false,
     inDecoy: () => world.decoy,
+    confirmPresence: async (reason) => {
+      world.asked.push(reason);
+      if (world.refusePresence) throw new Error('Cancelled');
+    },
+    checkSecondFactor: async (code) => {
+      if (world.code != null && code !== world.code) throw new Error('That code isn’t right.');
+    },
     changed: () => void world.changes++,
     now: () => world.now,
   };
@@ -324,5 +344,253 @@ describe('the place kept while away', () => {
     swap.setDraft('buy.amount', '0.5');
     swap.setDraft('buy.amount', '');
     expect(swap.draft('buy.amount')).toBe('');
+  });
+});
+
+/** A paired node with BTC to spend and three offers of XBT, cheapest first. */
+async function market() {
+  const s = setup();
+  s.node.fund('BTC', '0.015');
+  s.node.fund('BTCB2', '1.25');
+  s.node.fund('XMR', '2.4');
+  const offers = [s.node.addOffer('BTCB2', 'BTC', '0.25', '0.00382', { minBid: '0.05' }), s.node.addOffer('BTCB2', 'BTC', '0.15', '0.00387'), s.node.addOffer('BTCB2', 'BTC', '0.4', '0.00394')];
+  await s.swap.pair(ONION, 'website-password');
+  await s.swap.refresh();
+  return { ...s, offers };
+}
+
+const moneyCalls = (sent: { req: BsxHttpRequest }[]) => sent.filter((x) => /\/json\/bids\/(new|bulk)$|\/withdraw$/.test(x.req.url));
+
+describe('placing a bid', () => {
+  it('asks for approval, places the bid, and shows it in the node’s bids', async () => {
+    const s = await market();
+    const out = await s.swap.placeBid({ offerId: s.offers[0], amount: '0.1' });
+    expect(out.kind).toBe('done');
+    expect(s.world.asked).toEqual(['Bid for 0.1 XBT']);
+    expect(s.node.bids).toHaveLength(1);
+    await s.swap.refresh();
+    expect(s.swap.state.bids[0]).toMatchObject({ amountFrom: '0.1', state: 'Sent' });
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+    expect(s.swap.state.unsure).toBeNull();
+  });
+
+  it('sends nothing when the two-factor code is wrong, or Face ID says no', async () => {
+    const s = await market();
+    s.world.code = '123456';
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '0.1', code: '000000' })).rejects.toThrow('That code isn’t right.');
+    expect(s.world.asked).toHaveLength(0);
+    s.world.refusePresence = true;
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '0.1', code: '123456' })).rejects.toThrow('Cancelled');
+    expect(moneyCalls(s.world.sent)).toHaveLength(0);
+    expect(s.node.bids).toHaveLength(0);
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+  });
+
+  it('refuses an amount outside what the offer takes, before asking for anything', async () => {
+    const s = await market();
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '0.01' })).rejects.toThrow('The least this offer takes is 0.05.');
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '0.3' })).rejects.toThrow('This offer has 0.25 to sell.');
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '' })).rejects.toThrow('Enter an amount.');
+    await expect(s.swap.placeBid({ offerId: 'ab'.repeat(28), amount: '0.1' })).rejects.toThrow('That offer is gone');
+    expect(s.world.asked).toHaveLength(0);
+    expect(moneyCalls(s.world.sent)).toHaveLength(0);
+  });
+
+  it('passes on the node’s refusal and leaves no note behind', async () => {
+    const s = await market();
+    s.node.fund('BTC', '0');
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '0.1' })).rejects.toThrow('Insufficient funds: Bitcoin');
+    expect(s.swap.state.unsure).toBeNull();
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+  });
+
+  it('keeps a note when the answer is lost, never sends again, and blocks the next send until it is cleared', async () => {
+    const s = await market();
+    s.world.loseAnswerOf = /\/json\/bids\/new$/;
+    const out = await s.swap.placeBid({ offerId: s.offers[0], amount: '0.1' });
+    expect(out.kind).toBe('unsure');
+    expect(s.swap.state.unsure).toMatchObject({ kind: 'bid', what: 'a bid for 0.1 XBT' });
+    expect(s.world.files.get(SWAP_UNSURE_FILE)).toMatchObject({ kind: 'bid', what: 'a bid for 0.1 XBT' });
+    expect(moneyCalls(s.world.sent)).toHaveLength(1);
+    // The bid did reach the node, and Activity shows it
+    await s.swap.refresh();
+    expect(s.swap.state.bids).toHaveLength(1);
+    await expect(s.swap.placeBid({ offerId: s.offers[1], amount: '0.1' })).rejects.toThrow('has no answer yet');
+    expect(moneyCalls(s.world.sent)).toHaveLength(1);
+    await s.swap.clearUnsure();
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+    expect((await s.swap.placeBid({ offerId: s.offers[1], amount: '0.1' })).kind).toBe('done');
+  });
+
+  it('shows the note again after the app was closed in the middle of a send', async () => {
+    const s = await market();
+    s.world.files.set(SWAP_UNSURE_FILE, { kind: 'withdraw', what: 'a withdrawal of 0.4 BTC', at: 1 });
+    const again = new SwapController(s.host);
+    await again.init();
+    expect(again.state.unsure?.what).toBe('a withdrawal of 0.4 BTC');
+  });
+
+  it('starts one send at a time', async () => {
+    const s = await market();
+    const first = s.swap.placeBid({ offerId: s.offers[0], amount: '0.1' });
+    await expect(s.swap.placeBid({ offerId: s.offers[1], amount: '0.1' })).rejects.toThrow('Something else is being sent');
+    await first;
+    expect(s.node.bids).toHaveLength(1);
+  });
+
+  it('does nothing in a duress session', async () => {
+    const s = await market();
+    s.world.decoy = true;
+    await expect(s.swap.placeBid({ offerId: s.offers[0], amount: '0.1' })).rejects.toThrow('isn’t paired');
+    await expect(s.swap.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.001', feeFromAmount: false, all: false })).rejects.toThrow('isn’t paired');
+    expect(s.world.asked).toHaveLength(0);
+    expect(moneyCalls(s.world.sent)).toHaveLength(0);
+  });
+});
+
+describe('Smart Buy', () => {
+  it('plans without moving anything, then places the plan after approval', async () => {
+    const s = await market();
+    const planned = await s.swap.plan('0.5');
+    expect(planned.plan.legs.map((l) => l.amount)).toEqual(['0.25', '0.15', '0.1']);
+    expect(s.swap.state.planned?.receive).toBe('0.5');
+    expect(s.node.bids).toHaveLength(0);
+    expect(s.world.asked).toHaveLength(0);
+    const out = await s.swap.placePlan();
+    expect(out.kind).toBe('done');
+    if (out.kind === 'done') expect(out.result.placed).toHaveLength(3);
+    expect(s.world.asked).toEqual(['Buy 0.5 XBT']);
+    expect(s.swap.state.planned).toBeNull();
+    expect(new Set(s.node.bids.map((b) => b.planId)).size).toBe(1);
+  });
+
+  it('reports the parts that failed beside the ones placed', async () => {
+    const s = await market();
+    await s.swap.plan('0.5');
+    s.node.refuseBidsOn.add(s.offers[1]);
+    const out = await s.swap.placePlan();
+    expect(out.kind).toBe('done');
+    if (out.kind === 'done') {
+      expect(out.result.placed).toHaveLength(2);
+      expect(out.result.failed.map((f) => f.error)).toEqual(['Offer has no remaining amount']);
+    }
+  });
+
+  it('refuses a plan that has gone stale, so the person plans again', async () => {
+    const s = await market();
+    await s.swap.plan('0.5');
+    expect(s.swap.planFresh()).toBe(true);
+    s.world.now += SWAP_PLAN_FRESH_MS + 1;
+    expect(s.swap.planFresh()).toBe(false);
+    await expect(s.swap.placePlan()).rejects.toThrow('Plan the buy again');
+    expect(s.world.asked).toHaveLength(0);
+    expect(s.node.bids).toHaveLength(0);
+  });
+
+  it('says so when nothing can fill the buy, and when there is no plan', async () => {
+    const s = await market();
+    await s.swap.setPair({ receive: 22, pay: 6 });
+    await expect(s.swap.plan('0.5')).rejects.toThrow('No offers can fill that');
+    await expect(s.swap.plan('')).rejects.toThrow('Enter how much');
+    await expect(s.swap.placePlan()).rejects.toThrow('There is no buy plan');
+  });
+
+  it('drops the plan when the pair changes or the app locks', async () => {
+    const s = await market();
+    await s.swap.plan('0.5');
+    await s.swap.setPair({ receive: 22, pay: 6 });
+    expect(s.swap.state.planned).toBeNull();
+    await s.swap.setPair({ receive: 22, pay: 2 });
+    await s.swap.plan('0.5');
+    s.swap.forgetSession();
+    expect(s.swap.state.planned).toBeNull();
+  });
+
+  it('keeps a note when the plan’s answer is lost', async () => {
+    const s = await market();
+    await s.swap.plan('0.5');
+    s.world.loseAnswerOf = /\/json\/bids\/bulk$/;
+    const out = await s.swap.placePlan();
+    expect(out.kind).toBe('unsure');
+    expect(s.swap.state.unsure?.what).toBe('a buy of 0.5 XBT across 3 offers');
+    expect(s.node.bids).toHaveLength(3);
+  });
+});
+
+describe('withdrawing', () => {
+  it('sends after approval and answers with the transaction id', async () => {
+    const s = await market();
+    const out = await s.swap.withdraw({ ticker: 'BTCB2', address: ' bc1qexample ', amount: '0.25', feeFromAmount: true, all: false });
+    expect(out.kind).toBe('done');
+    if (out.kind === 'done') expect(out.result).toMatch(/^[0-9a-f]{64}$/);
+    expect(s.world.asked).toEqual(['Send 0.25 XBT']);
+    expect(s.node.withdrawals[0]).toMatchObject({ ticker: 'BTCB2', body: { address: 'bc1qexample', value: '0.25', subfee: true } });
+  });
+
+  it('sends all of a Monero wallet', async () => {
+    const s = await market();
+    const out = await s.swap.withdraw({ ticker: 'XMR', address: '4Aexample', amount: '', feeFromAmount: false, all: true });
+    expect(out.kind).toBe('done');
+    expect(s.world.asked).toEqual(['Send all the XMR']);
+    expect(s.node.withdrawals[0].body).toEqual({ address: '4Aexample', sweepall: true });
+  });
+
+  it('refuses more than the wallet holds, or no address, before asking for anything', async () => {
+    const s = await market();
+    await expect(s.swap.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.02', feeFromAmount: false, all: false })).rejects.toThrow('This wallet holds 0.015.');
+    await expect(s.swap.withdraw({ ticker: 'BTC', address: '', amount: '0.001', feeFromAmount: false, all: false })).rejects.toThrow('Enter the address');
+    await expect(s.swap.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '', feeFromAmount: false, all: false })).rejects.toThrow('Enter an amount.');
+    expect(s.world.asked).toHaveLength(0);
+    expect(moneyCalls(s.world.sent)).toHaveLength(0);
+  });
+
+  it('keeps a note when the answer is lost, and sends only once', async () => {
+    const s = await market();
+    s.world.loseAnswerOf = /\/withdraw$/;
+    const out = await s.swap.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.004', feeFromAmount: false, all: false });
+    expect(out.kind).toBe('unsure');
+    expect(s.swap.state.unsure?.what).toBe('a withdrawal of 0.004 BTC');
+    expect(s.node.withdrawals).toHaveLength(1);
+    expect(moneyCalls(s.world.sent)).toHaveLength(1);
+  });
+
+  it('notes closed wallets when the node says so', async () => {
+    const s = await market();
+    s.node.locked = true;
+    await expect(s.swap.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.004', feeFromAmount: false, all: false })).rejects.toThrow('must be unlocked');
+    expect(s.swap.state.walletsOpen).toBe(false);
+    expect(s.swap.state.unsure).toBeNull();
+  });
+});
+
+describe('giving up a swap', () => {
+  it('asks Face ID first, then tells the node', async () => {
+    const s = await market();
+    const out = await s.swap.placeBid({ offerId: s.offers[0], amount: '0.1' });
+    const bidId = out.kind === 'done' ? out.result : '';
+    s.world.refusePresence = true;
+    await expect(s.swap.abandon(bidId)).rejects.toThrow('Cancelled');
+    await s.swap.refresh();
+    expect(s.swap.state.bids[0].state).toBe('Sent');
+    s.world.refusePresence = false;
+    await s.swap.abandon(bidId);
+    await s.swap.refresh();
+    expect(s.swap.state.bids[0].state).toBe('Abandoned');
+    expect(s.world.asked[s.world.asked.length - 1]).toBe('Abandon this swap');
+  });
+});
+
+describe('after a send', () => {
+  it('goes back to the first screen, on the section that shows it, and says what happened once', async () => {
+    const s = await market();
+    s.swap.open({ screen: 'offers' });
+    s.swap.open({ screen: 'offer', id: s.offers[0] });
+    s.swap.open({ screen: 'confirm', what: { kind: 'bid', offerId: s.offers[0], amount: '0.1' } });
+    s.swap.finish('activity', 'Bid placed.');
+    expect(s.swap.place).toEqual({ screen: 'home' });
+    expect(s.swap.state.section).toBe('activity');
+    expect(s.swap.state.notice).toBe('Bid placed.');
+    s.swap.clearNotice();
+    expect(s.swap.state.notice).toBeNull();
   });
 });

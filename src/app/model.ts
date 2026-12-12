@@ -490,6 +490,8 @@ export class AppModel {
     },
     viaServer: () => isServer,
     inDecoy: () => this.decoy != null,
+    confirmPresence: (reason) => this.confirmPresence(reason),
+    checkSecondFactor: (code) => this.checkSecondFactor(code),
     changed: () => this.emit(),
     now: () => Date.now(),
   });

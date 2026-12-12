@@ -1,6 +1,7 @@
 // Swap on DEX: the person's own BasicSwap, opened from the Market tab's button. These screens read the node
-// (src/app/swap.ts): the order book, the node's own bids and their timelines, and its wallets. Bidding, Smart Buy
-// and withdrawals come in the next step and are not here yet.
+// (src/app/swap.ts): the order book, the node's own bids and their timelines, and its wallets. They also move
+// coins: a bid on one offer, a Smart Buy across several, and a withdrawal from any wallet. Each of those ends on
+// one confirm screen, where the two-factor code (when it is on) and Face ID stand between the person and the node.
 //
 // The area sits one level down from the tabs, so it has rules of its own: the tab bar stays up on its first screen,
 // every way out asks "Leave Swap on DEX?" first, a swipe from the left edge goes back one screen, and the screen
@@ -9,11 +10,11 @@
 // Targets are larger here than elsewhere in the app: rows are 72 points and buttons 56, with room between them.
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { bsxBidCompleted, bsxBidSettled, bsxShownTicker, bsxTrim, type BsxBalance, type BsxBid, type BsxOffer, type BsxTimelineEntry, type BsxWallet } from '../core/basicswap';
-import { swapError, type SwapSection } from '../app/swap';
+import { bsxAmount, bsxBidCompleted, bsxBidSettled, bsxShownTicker, bsxTrim, type BsxBalance, type BsxBid, type BsxOffer, type BsxTimelineEntry, type BsxWallet } from '../core/basicswap';
+import { swapError, type SwapSection, type SwapSpend } from '../app/swap';
 import { ShrikeNative } from '../app/native';
 import { isServer } from '../app/target';
-import { Chevron, Field, Qr, Screen, copyText, timeAgo, useApp, useNav, type TabName } from './kit';
+import { Chevron, Field, Qr, Screen, SecondFactorField, Toggle, codeReady, copyText, timeAgo, useApp, useNav, type TabName } from './kit';
 
 /** Where the leave box sends the person when they came by the back link or a swipe, not a tab. */
 const BACK = 'back';
@@ -53,6 +54,17 @@ function timeLeft(unix: number | null): string {
   const h = Math.floor(m / 60);
   return h ? `${h} h ${m % 60} min` : `${m} min`;
 }
+
+/** About what `amount` costs at `rate`, for showing beside a field. The node works out the exact figure. */
+function about(amount: string, rate: string): string | null {
+  const a = bsxAmount(amount);
+  if (!a) return null;
+  const v = Number(a) * Number(rate);
+  return Number.isFinite(v) ? bsxTrim(v.toFixed(8)) : null;
+}
+
+/** The coins BasicSwap sends whole ("sweep") instead of taking the fee from an amount. */
+const SWEEPERS: ReadonlySet<string> = new Set(['XMR', 'WOW']);
 
 function clock(unix: number): string {
   return new Date(unix * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -199,6 +211,9 @@ export function SwapArea() {
   else if (place.screen === 'offer') screen = <OfferScreen id={place.id} onBack={goBack} />;
   else if (place.screen === 'bid') screen = <BidScreen id={place.id} onBack={goBack} />;
   else if (place.screen === 'wallet') screen = <WalletScreen ticker={place.ticker} onBack={goBack} />;
+  else if (place.screen === 'plan') screen = <PlanScreen onBack={goBack} />;
+  else if (place.screen === 'withdraw') screen = <WithdrawScreen ticker={place.ticker} onBack={goBack} />;
+  else if (place.screen === 'confirm') screen = <ConfirmScreen what={place.what} onBack={goBack} />;
   else screen = <HomeScreen onBack={goBack} />;
 
   return (
@@ -256,6 +271,23 @@ function Notices() {
   }
   return (
     <>
+      {s.unsure && (
+        <div className="banner error">
+          <strong>No answer came back for {s.unsure.what}.</strong> It was sent at {clock(Math.floor(s.unsure.at / 1000))} and may or may not have gone through. Look in{' '}
+          {s.unsure.kind === 'withdraw' ? 'the wallet' : 'Activity'} before trying again. Crossbill won’t send it a second time.
+          <button className="btn secondary swap-gap" onClick={() => void swap.clearUnsure()}>
+            I’ve checked
+          </button>
+        </div>
+      )}
+      {s.notice && (
+        <div className="banner swap-notice" role="status">
+          <span>{s.notice}</span>
+          <button className="btn secondary" onClick={() => swap.clearNotice()}>
+            OK
+          </button>
+        </div>
+      )}
       {s.error && <div className="banner error">{s.updatedAt ? `Showing the last reading. ${s.error}` : s.error}</div>}
       {s.walletsOpen === false && (
         <div className="banner">
@@ -317,6 +349,22 @@ function BuySection() {
   const receive = swap.coin(s.pair.receive);
   const pay = swap.coin(s.pair.pay);
   const best = s.offers[0];
+  const amount = swap.draft('buy.amount');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cost = best ? about(amount, best.rate) : null;
+  const plan = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await swap.plan(amount);
+      swap.open({ screen: 'plan' });
+    } catch (e) {
+      setError(swapError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <>
       <Field label="I want to buy" htmlFor="swap-receive">
@@ -343,6 +391,13 @@ function BuySection() {
       </Field>
       {s.walletsOpen !== false && (
         <>
+          <Field label={`How much ${receive?.shown ?? ''}`} htmlFor="swap-amount" hint={cost ? `About ${cost} ${pay?.shown ?? ''} at the best rate now` : undefined}>
+            <input id="swap-amount" className="input mono swap-big" inputMode="decimal" autoComplete="off" placeholder="0" value={amount} onChange={(e) => swap.setDraft('buy.amount', e.target.value)} />
+          </Field>
+          {error && <div className="banner error">{error}</div>}
+          <button className="btn primary swap-wide" disabled={busy || !bsxAmount(amount) || s.offers.length === 0} onClick={() => void plan()}>
+            {busy ? 'Planning' : 'Plan my buy'}
+          </button>
           <p className="note swap-summary">
             {s.offers.length === 0
               ? s.loading
@@ -421,6 +476,17 @@ function OfferScreen({ id, onBack }: { id: string; onBack: () => void }) {
   }, [swap, id]);
   const get = offer ? (swap.coin(offer.coinFrom)?.shown ?? offer.coinFrom) : '';
   const pay = offer ? (swap.coin(offer.coinTo)?.shown ?? offer.coinTo) : '';
+  const field = `bid.${id}`;
+  const amount = swap.draft(field);
+  const [problem, setProblem] = useState<string | null>(null);
+  const next = useTwoFactorWords();
+  const cost = offer ? about(amount, offer.rate) : null;
+  const review = () => {
+    if (!offer) return;
+    const why = swap.bidProblem(offer, amount);
+    setProblem(why);
+    if (!why) swap.open({ screen: 'confirm', what: { kind: 'bid', offerId: id, amount: bsxAmount(amount)! } });
+  };
   return (
     <div className="screen">
       <SwapBand back="Offers" onBack={onBack} title={offer ? `Offer for ${get}` : 'Offer'} sub={offer ? `Pay with ${pay}` : ' '} />
@@ -461,6 +527,33 @@ function OfferScreen({ id, onBack }: { id: string; onBack: () => void }) {
               <dd>{offer.autoAccept ? 'By itself' : 'When its maker looks'}</dd>
             </div>
           </dl>
+        )}
+        {offer && !offer.expired && (
+          <>
+            <Field label={`Amount of ${get} to buy`} htmlFor="swap-bid" error={problem} hint={cost ? `You pay about ${cost} ${pay}` : undefined}>
+              <div className="swap-with-max">
+                <input
+                  id="swap-bid"
+                  className="input mono swap-big"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0"
+                  value={amount}
+                  onChange={(e) => {
+                    swap.setDraft(field, e.target.value);
+                    setProblem(null);
+                  }}
+                />
+                <button className="btn secondary" onClick={() => swap.setDraft(field, bsxTrim(offer.amountFrom))}>
+                  Max
+                </button>
+              </div>
+            </Field>
+            <button className="btn primary swap-wide" disabled={!bsxAmount(amount)} onClick={review}>
+              Review bid
+            </button>
+            <p className="note swap-gap">Next: a last look, then {next}.</p>
+          </>
         )}
       </main>
     </div>
@@ -539,6 +632,21 @@ function BidScreen({ id, onBack }: { id: string; onBack: () => void }) {
   }, [swap, id, state]);
   const get = bid ? (swap.coin(bid.coinFrom)?.shown ?? bid.coinFrom) : '';
   const pay = bid ? (swap.coin(bid.coinTo)?.shown ?? bid.coinTo) : '';
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [abandonError, setAbandonError] = useState<string | null>(null);
+  const abandon = async () => {
+    setBusy(true);
+    setAbandonError(null);
+    try {
+      await swap.abandon(id);
+      setAsking(false);
+    } catch (e) {
+      if ((e as Error).message !== 'Cancelled') setAbandonError(swapError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="screen">
       <SwapBand back="Activity" onBack={onBack} title={bid ? `Buying ${bsxTrim(bid.amountFrom)} ${get}` : 'Swap'} sub={bid ? `Paying ${bsxTrim(bid.amountTo)} ${pay}` : ' '} />
@@ -567,6 +675,138 @@ function BidScreen({ id, onBack }: { id: string; onBack: () => void }) {
             ))}
           </ol>
         )}
+        {bid && !bsxBidSettled(bid.state) && (
+          <div className="swap-apart">
+            {abandonError && <div className="banner error">{abandonError}</div>}
+            {asking ? (
+              <>
+                <p>Abandon this swap? BasicSwap stops working on it. If coins are already locked for it, BasicSwap refuses, because giving up then could lose them.</p>
+                <button className="btn danger" disabled={busy} onClick={() => void abandon()}>
+                  {busy ? 'Abandoning' : 'Abandon the swap'}
+                </button>
+                <button className="btn secondary swap-wide swap-gap" disabled={busy} onClick={() => setAsking(false)}>
+                  Keep it running
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="note">A swap finishes or refunds by itself. Abandon one only when it is stuck before any coins are locked.</p>
+                <button className="btn danger" onClick={() => setAsking(true)}>
+                  Abandon this swap
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------- Smart Buy
+
+/** Step 2 of a Smart Buy: the plan the node made, before anything is placed. */
+function PlanScreen({ onBack }: { onBack: () => void }) {
+  const swap = useApp().swap;
+  const p = swap.state.planned;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [redone, setRedone] = useState(false);
+  const receive = p?.receive ?? '';
+  // Coming back to a plan after a while (from another tab, say): the book has moved, so it is planned again
+  useEffect(() => {
+    if (!receive || swap.planFresh()) return;
+    let alive = true;
+    setBusy(true);
+    swap.plan(receive).then(
+      () => alive && (setRedone(true), setBusy(false)),
+      (e) => alive && (setError(swapError(e)), setBusy(false)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [swap, receive]);
+  if (!p) {
+    return (
+      <div className="screen">
+        <SwapBand back="Buy" onBack={onBack} title="Your buy plan" sub=" " />
+        <main className="body">
+          <div className="empty">
+            <strong>No plan to show</strong>
+            Go back to Buy, enter an amount and plan the buy again.
+          </div>
+        </main>
+      </div>
+    );
+  }
+  const get = swap.coin(p.pair.receive)?.shown ?? '';
+  const pay = swap.coin(p.pair.pay)?.shown ?? '';
+  const plan = p.plan;
+  const short = bsxAmount(plan.unfilled) != null;
+  return (
+    <div className="screen">
+      <SwapBand back="Buy" onBack={onBack} title="Your buy plan" sub="Step 2 of 3" />
+      <main className="body">
+        {error && <div className="banner error">{error}</div>}
+        {redone && <div className="banner">Planned again just now, since offers come and go.</div>}
+        {short && (
+          <div className="banner">
+            The offers out now can fill {bsxTrim(plan.totalReceive)} {get} of the {bsxTrim(p.receive)} you asked for.
+          </div>
+        )}
+        <dl className="facts swap-facts">
+          <div>
+            <dt>You receive</dt>
+            <dd className="mono">
+              {bsxTrim(plan.netReceive || plan.totalReceive)} {get}
+            </dd>
+          </div>
+          <div>
+            <dt>You pay</dt>
+            <dd className="mono">
+              {bsxTrim(plan.totalSpend)} {pay}
+            </dd>
+          </div>
+          <div>
+            <dt>Average rate</dt>
+            <dd className="mono">
+              {bsxTrim(plan.avgRate)} {pay}
+            </dd>
+          </div>
+          {plan.pctVsMarket != null && (
+            <div>
+              <dt>Against the market</dt>
+              <dd>{plan.pctVsMarket === 0 ? 'The same' : `${Math.abs(plan.pctVsMarket).toFixed(1)}% ${plan.pctVsMarket > 0 ? 'above' : 'below'}`}</dd>
+            </div>
+          )}
+          {bsxAmount(plan.fees) != null && (
+            <div>
+              <dt>Fees, already taken off</dt>
+              <dd className="mono">
+                {bsxTrim(plan.fees)} {get}
+              </dd>
+            </div>
+          )}
+        </dl>
+        <h2 className="swap-h">
+          {plan.legs.length === 1 ? 'One offer fills this buy' : `${plan.legs.length} offers fill this buy`}
+        </h2>
+        <ol className="swap-steps swap-legs">
+          {plan.legs.map((l, i) => (
+            <li key={l.offerId}>
+              <span className="what">
+                <span className="mono">{bsxTrim(l.amount)}</span> {get}
+                <span className="leg-meta">
+                  Offer {i + 1} of {plan.legs.length}, at <span className="mono">{bsxTrim(l.rate)}</span> {pay}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ol>
+        <p className="note swap-gap">Each offer becomes its own swap. If one falls through, the others still complete, and you can buy the rest again.</p>
+        <button className="btn primary swap-wide" disabled={busy} onClick={() => swap.open({ screen: 'confirm', what: { kind: 'plan' } })}>
+          {busy ? 'Planning again' : 'Continue to confirm'}
+        </button>
       </main>
     </div>
   );
@@ -677,6 +917,263 @@ function WalletScreen({ ticker, onBack }: { ticker: string; onBack: () => void }
                 <span className="mono">{bsxTrim(wallet.unconfirmed)}</span> {shown} is on its way and not confirmed yet.
               </p>
             )}
+            <div className="swap-apart">
+              <h2 className="swap-h">Send {shown} out of BasicSwap</h2>
+              <button className="btn secondary swap-wide" disabled={bsxAmount(wallet.balance) == null} onClick={() => swap.open({ screen: 'withdraw', ticker })}>
+                Withdraw
+              </button>
+              {bsxAmount(wallet.balance) == null && <p className="note swap-gap">This wallet is empty.</p>}
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+/** Setting up a withdrawal: where to, how much, and who pays the fee. Nothing is sent from this screen. */
+function WithdrawScreen({ ticker, onBack }: { ticker: string; onBack: () => void }) {
+  const swap = useApp().swap;
+  const held = swap.state.balances.find((b) => b.ticker === ticker) ?? null;
+  const shown = held?.shown ?? bsxShownTicker(ticker);
+  const sweeper = SWEEPERS.has(ticker);
+  const key = `withdraw.${ticker}`;
+  const address = swap.draft(`${key}.address`);
+  const amount = swap.draft(`${key}.amount`);
+  const all = swap.draft(`${key}.all`) === '1';
+  const feeFromAmount = swap.draft(`${key}.fee`) === '1';
+  const [problem, setProblem] = useState<string | null>(null);
+  const next = useTwoFactorWords();
+  const balance = held ? bsxTrim(held.balance) : '';
+  const review = () => {
+    const w = { ticker, address, amount, all };
+    const why = swap.withdrawProblem(w);
+    setProblem(why);
+    if (!why) swap.open({ screen: 'confirm', what: { kind: 'withdraw', ticker, address: address.trim(), amount: all ? '' : bsxAmount(amount)!, feeFromAmount: !sweeper && feeFromAmount, all } });
+  };
+  const max = () => {
+    if (!held) return;
+    if (sweeper) {
+      swap.setDraft(`${key}.all`, '1');
+      swap.setDraft(`${key}.amount`, '');
+    } else {
+      // The whole balance can only leave if the fee comes out of it
+      swap.setDraft(`${key}.amount`, balance);
+      swap.setDraft(`${key}.fee`, '1');
+    }
+    setProblem(null);
+  };
+  return (
+    <div className="screen">
+      <SwapBand back={held?.name ?? shown} onBack={onBack} title={`Withdraw ${shown}`} sub={balance ? `Balance ${balance} ${shown}` : ' '} />
+      <main className="body">
+        <Field label="To address" htmlFor="swap-to">
+          <input
+            id="swap-to"
+            className="input mono"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={`${shown} address`}
+            value={address}
+            onChange={(e) => {
+              swap.setDraft(`${key}.address`, e.target.value);
+              setProblem(null);
+            }}
+          />
+        </Field>
+        <div className="swap-two">
+          <button
+            className="btn secondary"
+            onClick={async () => {
+              const r = await ShrikeNative.scanQr({ title: `Scan a ${shown} address` }).catch(() => ({ value: null }));
+              // A payment code may carry a scheme and an amount: only the address is taken
+              if (r.value) swap.setDraft(`${key}.address`, r.value.trim().replace(/^[a-z0-9]+:/i, '').split('?')[0]);
+            }}
+          >
+            Scan code
+          </button>
+          <button
+            className="btn secondary"
+            onClick={async () => {
+              try {
+                swap.setDraft(`${key}.address`, (await navigator.clipboard.readText()).trim());
+              } catch {
+                setProblem('Crossbill couldn’t read the clipboard. Paste the address into the box.');
+              }
+            }}
+          >
+            Paste
+          </button>
+        </div>
+        <Field label="Amount" htmlFor="swap-out" error={problem}>
+          <div className="swap-with-max">
+            <input
+              id="swap-out"
+              className="input mono swap-big"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder={all ? 'Everything' : '0'}
+              value={all ? '' : amount}
+              onChange={(e) => {
+                swap.setDraft(`${key}.all`, '');
+                swap.setDraft(`${key}.amount`, e.target.value);
+                setProblem(null);
+              }}
+            />
+            <button className="btn secondary" onClick={max}>
+              Max
+            </button>
+          </div>
+        </Field>
+        {sweeper ? (
+          all && <p className="note">Everything in this wallet is sent, less the network fee.</p>
+        ) : (
+          <Toggle label="Take the fee from the amount" detail="The address receives a little less, and the wallet pays nothing on top." checked={feeFromAmount} onChange={(v) => swap.setDraft(`${key}.fee`, v ? '1' : '')} />
+        )}
+        <button className="btn primary swap-wide swap-gap" disabled={!address.trim() || (!all && !bsxAmount(amount))} onClick={review}>
+          Review withdrawal
+        </button>
+        <p className="note swap-gap">Next: a last look, then {next}.</p>
+      </main>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------------------------------- Confirm
+
+/** What stands between the person and the node on the confirm screen, in words. */
+function useTwoFactorWords(): string {
+  const app = useApp();
+  return app.settings.twoFactor ? 'your two-factor code and Face ID' : 'Face ID';
+}
+
+/** The last look before coins move: what, how much, where to. One button, behind the code and Face ID. */
+function ConfirmScreen({ what, onBack }: { what: SwapSpend; onBack: () => void }) {
+  const app = useApp();
+  const swap = app.swap;
+  const s = swap.state;
+  const needCode = app.settings.twoFactor;
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [offer, setOffer] = useState<BsxOffer | null>(null);
+  const bidOffer = what.kind === 'bid' ? what.offerId : null;
+  useEffect(() => {
+    if (!bidOffer) return;
+    let alive = true;
+    swap.offer(bidOffer).then(
+      (o) => alive && setOffer(o),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [swap, bidOffer]);
+
+  const planned = s.planned;
+  const stale = what.kind === 'plan' && (!planned || !swap.planFresh());
+  const rows: [string, string][] = [];
+  let title = 'Confirm';
+  let back = 'Back';
+  let warning: string | null = null;
+  if (what.kind === 'bid') {
+    const get = offer ? (swap.coin(offer.coinFrom)?.shown ?? offer.coinFrom) : '';
+    const pay = offer ? (swap.coin(offer.coinTo)?.shown ?? offer.coinTo) : '';
+    title = 'Confirm your bid';
+    back = 'Offer';
+    rows.push(['You receive', `${what.amount} ${get}`]);
+    if (offer) {
+      const cost = about(what.amount, offer.rate);
+      if (cost) rows.push(['You pay about', `${cost} ${pay}`]);
+      rows.push(['Rate', `${bsxTrim(offer.rate)} ${pay}`]);
+    }
+  } else if (what.kind === 'plan') {
+    title = 'Confirm your buy';
+    back = 'Plan';
+    if (planned) {
+      const get = swap.coin(planned.pair.receive)?.shown ?? '';
+      const pay = swap.coin(planned.pair.pay)?.shown ?? '';
+      rows.push(['You receive', `${bsxTrim(planned.plan.netReceive || planned.plan.totalReceive)} ${get}`]);
+      rows.push(['You pay', `${bsxTrim(planned.plan.totalSpend)} ${pay}`]);
+      rows.push(['Offers', String(planned.plan.legs.length)]);
+    }
+  } else {
+    const shown = swap.coin(what.ticker)?.shown ?? bsxShownTicker(what.ticker);
+    title = `Confirm sending ${shown}`;
+    back = 'Withdraw';
+    rows.push(['Amount', what.all ? `Everything in the ${shown} wallet` : `${what.amount} ${shown}`]);
+    rows.push(['To', what.address]);
+    if (!what.all) rows.push(['Fee', what.feeFromAmount ? 'Taken from the amount' : 'Paid on top']);
+    warning =
+      what.ticker === 'BTC' || what.ticker === 'BTCB2'
+        ? `Check that this is a ${shown} address. XBT and BTC addresses look the same, and coins sent to the other chain’s address can be hard or impossible to get back.`
+        : `Check the address against where it came from. A withdrawal can’t be taken back.`;
+  }
+
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    const c = needCode ? code : undefined;
+    try {
+      if (what.kind === 'bid') {
+        const out = await swap.placeBid({ offerId: what.offerId, amount: what.amount, code: c });
+        swap.setDraft(`bid.${what.offerId}`, '');
+        swap.finish('activity', out.kind === 'done' ? 'Bid placed. Its steps show here as they happen.' : '');
+      } else if (what.kind === 'plan') {
+        const out = await swap.placePlan(c);
+        swap.setDraft('buy.amount', '');
+        let said = '';
+        if (out.kind === 'done') {
+          const ok = out.result.placed.length;
+          const bad = out.result.failed;
+          said = bad.length === 0 ? `${ok} ${ok === 1 ? 'bid' : 'bids'} placed.` : `${ok} of ${ok + bad.length} bids placed. The rest didn’t go through: ${bad[0].error}`;
+        }
+        swap.finish('activity', said);
+      } else {
+        const out = await swap.withdraw({ ...what, code: c });
+        for (const f of ['address', 'amount', 'all', 'fee']) swap.setDraft(`withdraw.${what.ticker}.${f}`, '');
+        swap.finish('wallets', out.kind === 'done' ? `Sent. Transaction ${out.result.slice(0, 12)}…` : '');
+      }
+    } catch (e) {
+      if ((e as Error).message !== 'Cancelled') setError(swapError(e));
+      setCode('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="screen">
+      <SwapBand back={back} onBack={onBack} title={title} sub={what.kind === 'plan' ? 'Step 3 of 3' : ' '} />
+      <main className="body">
+        {stale ? (
+          <>
+            <div className="banner">This plan is more than a minute old, and offers come and go. Go back and it is planned again.</div>
+            <button className="btn primary swap-wide" onClick={onBack}>
+              Back to the plan
+            </button>
+          </>
+        ) : (
+          <>
+            <dl className="facts swap-facts">
+              {rows.map(([k, v]) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd className={k === 'To' ? 'mono wrap' : 'mono'}>{v}</dd>
+                </div>
+              ))}
+            </dl>
+            {warning && <div className="banner">{warning}</div>}
+            {needCode && <SecondFactorField value={code} onChange={setCode} id="swap-otp" />}
+            {error && <div className="banner error">{error}</div>}
+            <button className="btn primary swap-wide" disabled={busy || (needCode && !codeReady(code))} onClick={() => void confirm()}>
+              {busy ? 'Sending to your BasicSwap' : needCode ? 'Confirm' : 'Confirm with Face ID'}
+            </button>
+            <p className="note swap-gap" style={{ textAlign: 'center' }}>
+              {needCode ? 'After the code, Face ID confirms it’s you. Then your BasicSwap does the rest.' : 'Face ID confirms it’s you. Then your BasicSwap does the rest.'}
+            </p>
           </>
         )}
       </main>
