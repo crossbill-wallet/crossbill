@@ -9,6 +9,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect as netConnect, isIP, type Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import type { SocksProxy } from './config.ts';
 
 export interface ForwardRequest {
@@ -175,7 +176,14 @@ export async function forward(req: ForwardRequest): Promise<ForwardResponse> {
       });
       res.on('end', () => {
         clearTimeout(timer);
-        resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), headers: res.headers });
+        let bytes: Buffer;
+        try {
+          bytes = decoded(Buffer.concat(chunks), res.headers['content-encoding'], req.maxBytes);
+        } catch (e) {
+          reject(e instanceof ForwardError ? e : new ForwardError('The answer couldn’t be read', 'network'));
+          return;
+        }
+        resolve({ status: res.statusCode ?? 0, body: bytes.toString('utf8'), headers: res.headers });
       });
       res.on('error', (e) => {
         clearTimeout(timer);
@@ -189,6 +197,25 @@ export async function forward(req: ForwardRequest): Promise<ForwardResponse> {
     if (req.method === 'POST') r.end(req.body);
     else r.end();
   });
+}
+
+/**
+ * The answer's bytes with any compression undone. Nothing here asks for compression, but a proxy in between can:
+ * BasicSwap's gateway on StartOS asks BasicSwap for gzip itself and passes the compressed bytes on as they are.
+ */
+function decoded(body: Buffer, encoding: string | undefined, maxBytes: number): Buffer {
+  const how = (encoding ?? '').trim().toLowerCase();
+  if (!how || how === 'identity' || body.length === 0) return body;
+  const limit = { maxOutputLength: maxBytes };
+  try {
+    if (how === 'gzip' || how === 'x-gzip') return gunzipSync(body, limit);
+    if (how === 'deflate') return inflateSync(body, limit);
+    if (how === 'br') return brotliDecompressSync(body, limit);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new ForwardError('The answer was too large', 'network');
+    throw new ForwardError('The answer couldn’t be read', 'network');
+  }
+  throw new ForwardError('The answer came in a form this server can’t read', 'network');
 }
 
 function friendly(e: NodeJS.ErrnoException): string {

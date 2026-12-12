@@ -7,6 +7,7 @@ import { createServer as createNetServer, connect as netConnect, type Server as 
 import { mkdtempSync, rmSync, statSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { startServer, type CrossbillServer } from '../server/app';
 import { Auth, setPassword } from '../server/auth';
@@ -80,6 +81,13 @@ const bsxServer = createServer(async (req, res) => {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers[k] = v;
   const out = await bsx.handle({ method: req.method ?? 'GET', path: req.url ?? '/', headers, body });
+  // As BasicSwap's gateway on StartOS does: it asks BasicSwap for gzip whatever the caller asked for, and passes
+  // the compressed bytes on. Signing in is answered plain.
+  if ((req.url ?? '').startsWith('/json/')) {
+    res.writeHead(out.status, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' });
+    res.end(gzipSync(out.body));
+    return;
+  }
   res.writeHead(out.status, { 'Content-Type': 'application/json' });
   res.end(out.body);
 });
@@ -571,6 +579,16 @@ describe('Swap on DEX', () => {
     expect(read.headers.cookie).toMatch(/^basicswap_session_id=/);
     expect(read.headers['x-crossbill']).toBeUndefined();
     expect(read.headers.authorization).toBeUndefined();
+    await s.close();
+  });
+
+  it('reads answers that arrive compressed, though it never asks for that', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    const client = swapClient(p);
+    // Every /json answer from the pretend BasicSwap is gzipped, asked for or not
+    expect((await client.coins()).length).toBeGreaterThan(0);
+    expect(bsxSeen.find((x) => x.path === '/json/coins')!.headers['accept-encoding']).toBeUndefined();
     await s.close();
   });
 
