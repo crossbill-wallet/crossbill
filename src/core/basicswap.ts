@@ -2,7 +2,7 @@
 // owner runs beside the Knots node; Crossbill holds none of its keys and runs none of its swaps. It asks the node
 // to, over the same API BasicSwap's own web page uses:
 //
-//   POST /json/login                      { password }  ->  { success, session_id }
+//   POST /login                           { password } as JSON  ->  { success, session_id }
 //   GET  /json/coins                      the coins this node knows
 //   POST /json/offers                     the order book, filtered by pair
 //   POST /json/bids/new                   one bid on one offer
@@ -124,6 +124,12 @@ export function bsxAmount(text: string): string | null {
   if (s.endsWith('.')) s = s.slice(0, -1);
   if (!AMOUNT.test(s)) return null;
   return /[1-9]/.test(s) ? s : null;
+}
+
+/** An amount for showing: the node pads to the coin's full precision, and "0.20000000" reads better as "0.2". */
+export function bsxTrim(amount: string): string {
+  if (!/^\d+\.\d+$/.test(amount)) return amount;
+  return amount.replace(/0+$/, '').replace(/\.$/, '');
 }
 
 /** Whether amount a is more than amount b, compared as decimals without floating point. */
@@ -653,15 +659,20 @@ export class BsxClient {
     if (this.signingIn) return this.signingIn;
     this.signingIn = (async () => {
       if (!this.password) throw new BsxError(401, 'This app isn’t paired with a BasicSwap.', { badPassword: true });
-      const res = await this.send('POST', '/json/login', { body: { password: this.password }, auth: false });
-      if (res.status === 401) throw new BsxError(401, 'Your BasicSwap didn’t take that password.', { badPassword: true, fromNode: true });
-      if (res.status !== 200) throw errorFrom(res.status, res.body);
-      const o = obj(readJson(res.body));
-      const id = str(o.session_id);
-      if (o.success !== true || !/^[A-Za-z0-9_\-.~+/=]{16,200}$/.test(id)) {
-        throw new BsxError(200, 'That address answered, but not as BasicSwap does. Check the address.');
+      // BasicSwap signs in at /login, which answers in JSON when asked in JSON. Some builds also serve the same
+      // at /json/login, and on the others that path only says "Unauthorized", which is not a verdict on the password
+      let answer: SignIn = { kind: 'other', status: 0, body: '' };
+      for (const path of ['/login', '/json/login']) {
+        const res = await this.send('POST', path, { body: { password: this.password }, auth: false });
+        answer = readSignIn(res);
+        if (answer.kind !== 'other') break;
       }
-      this.session = id;
+      if (answer.kind === 'refused') throw new BsxError(401, 'Your BasicSwap didn’t take that password.', { badPassword: true, fromNode: true });
+      if (answer.kind === 'other') {
+        if (answer.status >= 500) throw errorFrom(answer.status, answer.body);
+        throw new BsxError(answer.status, 'That address answered, but not as BasicSwap does. Check the address.');
+      }
+      this.session = answer.session;
     })();
     try {
       await this.signingIn;
@@ -852,6 +863,23 @@ export class BsxClient {
     if (!txid) throw new BsxError(200, 'Your BasicSwap sent no transaction id. Look at the wallet before trying again.');
     return txid;
   }
+}
+
+type SignIn = { kind: 'ok'; session: string } | { kind: 'refused' } | { kind: 'other'; status: number; body: string };
+
+/** What a sign-in answer says: a session, the node's own refusal of the password, or something else. */
+function readSignIn(res: BsxHttpResponse): SignIn {
+  let o: Record<string, unknown> = {};
+  try {
+    o = obj(JSON.parse(res.body));
+  } catch {
+    o = {};
+  }
+  const id = str(o.session_id);
+  if (res.status === 200 && o.success === true && /^[A-Za-z0-9_\-.~+/=]{16,200}$/.test(id)) return { kind: 'ok', session: id };
+  // Only these words are about the password. A bare 401 "Unauthorized" means the path isn't the sign-in at all
+  if (res.status === 401 && typeof o.error === 'string' && /invalid password/i.test(o.error)) return { kind: 'refused' };
+  return { kind: 'other', status: res.status, body: res.body };
 }
 
 function requireId(id: string): void {

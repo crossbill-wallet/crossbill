@@ -4,6 +4,7 @@ import { friendlyError } from '../app/model';
 import { LINK_GROUPS } from '../app/links';
 import { Chevron, openLink, useApp } from './kit';
 import { isServer } from '../app/target';
+import { SwapButton } from './Swap';
 
 /** Price history per range, kept for five minutes so flipping between ranges doesn't ask again. */
 const chartCache = new Map<string, { at: number; candles: Candle[] }>();
@@ -94,6 +95,8 @@ export function Market() {
         )}
       </section>
       <main className="body">
+        {/* Under the chart and its ranges, above the figures */}
+        <SwapButton />
         {app.settings.prices && <PriceConnection />}
         {app.settings.prices && (
           <>

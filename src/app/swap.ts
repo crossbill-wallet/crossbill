@@ -290,7 +290,8 @@ export class SwapController {
       const client = await this.linked();
       const coins = this.state.coins.length ? this.state.coins : await client.coins();
       // Balances answer while the wallets are closed; the rest answer with the lock error
-      const balances = await client.balances();
+      // A second face of a coin already listed (Litecoin's MWEB balance) has no wallet of its own to show
+      const balances = (await client.balances()).filter((b) => coins.some((c) => c.id === b.id));
       this.set({ coins, balances });
       const open = await client.walletsOpen();
       if (!open) {

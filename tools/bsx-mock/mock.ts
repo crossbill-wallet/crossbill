@@ -25,6 +25,10 @@ export interface MockOptions {
   startosSignIn?: boolean;
   /** The wallets start closed, as after a restart */
   locked?: boolean;
+  /** A build that signs in at /json/login and has only the form at /login */
+  signInUnderJson?: boolean;
+  /** List Litecoin's MWEB balance as the node does: a variant of Litecoin, with no reading of its own */
+  mweb?: boolean;
 }
 
 interface Coin {
@@ -94,6 +98,8 @@ export class MockBasicSwap {
   password: string;
   walletPassword: string;
   startosSignIn: boolean;
+  signInUnderJson: boolean;
+  mweb: boolean;
   locked: boolean;
   sessions = new Set<string>();
   offers: Offer[] = [];
@@ -114,6 +120,8 @@ export class MockBasicSwap {
     this.walletPassword = o.walletPassword ?? 'wallet-password';
     this.startosSignIn = o.startosSignIn ?? true;
     this.locked = o.locked ?? false;
+    this.signInUnderJson = o.signInUnderJson ?? false;
+    this.mweb = o.mweb ?? false;
     for (const c of MOCK_COINS) this.balances.set(c.ticker, 0n);
   }
 
@@ -326,7 +334,9 @@ export class MockBasicSwap {
   private json(path: string[], method: string, d: Record<string, unknown>): unknown {
     const route = path[0] ?? '';
     if (route === 'coins') {
-      return MOCK_COINS.map((c) => ({ id: c.id, ticker: c.ticker, name: c.name, active: true, decimal_places: c.decimals, min_amount: '0.00001', max_amount: '21000000' }));
+      const coins: Record<string, unknown>[] = MOCK_COINS.map((c) => ({ id: c.id, ticker: c.ticker, name: c.name, active: true, decimal_places: c.decimals, min_amount: '0.00001', max_amount: '21000000' }));
+      if (this.mweb) coins.push({ id: 15, ticker: 'LTC', name: 'Litecoin MWEB', active: false, decimal_places: 8, min_amount: '0.00001', max_amount: '21000000', variant: 'MWEB' });
+      return coins;
     }
     if (route === 'unlock') {
       if (d.password !== this.walletPassword) throw new NodeError('Invalid password');
@@ -338,7 +348,8 @@ export class MockBasicSwap {
       return { success: true };
     }
     if (route === 'walletbalances') {
-      return MOCK_COINS.map((c) => ({
+      const mweb = { id: 15, name: 'Litecoin MWEB', balance: '0.0', pending: '0.0', ticker: 'LTC', symbol: 'LTC', connection_type: 'electrum', have_data: false, updating: false, locked: this.locked };
+      const all: Record<string, unknown>[] = MOCK_COINS.map((c) => ({
         id: c.id,
         name: c.name,
         balance: fromUnits(this.balances.get(c.ticker) ?? 0n, c.decimals),
@@ -350,6 +361,7 @@ export class MockBasicSwap {
         updating: false,
         locked: this.locked,
       }));
+      return this.mweb ? [...all, mweb] : all;
     }
     if (route === 'coinprices') {
       const rates: Record<string, string> = {};
@@ -420,9 +432,24 @@ export class MockBasicSwap {
     const signedIn = session != null && this.sessions.has(session);
     const out = (status: number, o: unknown): MockResponse => ({ status, body: typeof o === 'string' ? o : JSON.stringify(o) });
 
+    // Signing in asked for in JSON: at /login, as BasicSwap's http_server.py has it, or under /json on other builds
+    const jsonSignIn = this.signInUnderJson ? parts[0] === 'json' && parts[1] === 'login' : parts[0] === 'login' && parts.length === 1 && isJson;
+    if (jsonSignIn && req.method === 'POST') {
+      let password: unknown = null;
+      try {
+        password = (JSON.parse(req.body) as { password?: unknown }).password;
+      } catch {
+        password = null;
+      }
+      if (password !== this.password) return out(401, { error: 'Invalid password' });
+      const id = randomBytes(24).toString('base64url');
+      this.sessions.add(id);
+      return out(200, { success: true, session_id: id });
+    }
     // The sign-in page, as a form
     if (parts[0] === 'login' && parts.length === 1) {
       if (req.method !== 'POST') return out(200, '<html>Login Required</html>');
+      if (isJson) return out(401, '<html>Invalid password.</html>');
       const form = new URLSearchParams(req.body);
       if (form.get('password') !== this.password) return out(401, '<html>Invalid password.</html>');
       this.sessions.add(randomBytes(24).toString('base64url'));
@@ -431,18 +458,6 @@ export class MockBasicSwap {
     }
     if (parts[0] !== 'json') return signedIn ? out(200, '<html>BasicSwap</html>') : out(302, '');
 
-    if (parts[1] === 'login') {
-      let password: unknown = null;
-      try {
-        password = (JSON.parse(req.body) as { password?: unknown }).password;
-      } catch {
-        password = null;
-      }
-      if (!isJson || password !== this.password) return out(401, { error: 'Invalid password' });
-      const id = randomBytes(24).toString('base64url');
-      this.sessions.add(id);
-      return out(200, { success: true, session_id: id });
-    }
     if (!signedIn) return out(401, { error: 'Unauthorized' });
     if (req.method !== 'POST' && !GET_ALLOWED.has(parts[1] ?? '')) return out(405, { error: 'POST required' });
     try {

@@ -115,7 +115,7 @@ describe('pairing', () => {
     expect(again.paired).toBe(true);
     first.world.sent.length = 0;
     await again.refresh();
-    const login = first.world.sent.find((s) => s.req.url.endsWith('/json/login'))!;
+    const login = first.world.sent.find((s) => s.req.url.endsWith('/login'))!;
     expect(JSON.parse(login.req.body)).toEqual({ password: 'website-password' });
     expect(again.state.balances).toHaveLength(6);
   });
@@ -157,6 +157,12 @@ describe('reading', () => {
     expect(st.prices.BTCB2).toBe('184.2');
     expect(st.updatedAt).toBe(s.world.now);
     expect(s.swap.coin('Bitcoin Blake2b')?.shown).toBe('XBT');
+  });
+
+  it('leaves out Litecoin’s MWEB balance, which is a second face of Litecoin and not a wallet of its own', async () => {
+    const s = await paired({ node: { mweb: true } });
+    expect(s.swap.state.balances.map((b) => b.name)).toEqual(['Bitcoin', 'Litecoin', 'Monero', 'Ethereum', 'USDC (Arc)', 'Bitcoin Blake2b']);
+    expect(new Set(s.swap.state.balances.map((b) => b.id)).size).toBe(6);
   });
 
   it('reads another pair’s book when the pair changes', async () => {
@@ -254,7 +260,7 @@ describe('when the app locks', () => {
     s.swap.forgetSession();
     s.world.sent.length = 0;
     await s.swap.refresh();
-    expect(s.world.sent[0].req.url.endsWith('/json/login')).toBe(true);
+    expect(s.world.sent[0].req.url.endsWith('/login')).toBe(true);
     expect(s.world.sent.slice(1).every((x) => x.req.headers.Cookie?.startsWith(`${BSX_COOKIE}=`))).toBe(true);
     expect(s.swap.paired).toBe(true);
   });

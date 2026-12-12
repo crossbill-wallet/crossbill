@@ -54,6 +54,7 @@ export function Settings() {
       />
       <Row title="Node and Lightning" meta={`${node ? (node.useTor ? 'Your node, through Tor' : 'Your node') : 'No node set up'}${app.lightning.paired ? ', Lightning paired' : ''}, block explorer, replay protection`} onClick={() => open('node')} />
       <Row title="Mining" meta={app.mining.paired ? 'Paired with your KD Box Dashboard' : 'Not paired with a KD Box Dashboard'} onClick={() => nav.push({ name: 'mining-settings' })} />
+      {!isServer && <Row title="Swap on DEX" meta={app.swap.paired ? 'Paired with your BasicSwap' : 'Not paired with a BasicSwap'} onClick={() => nav.push({ name: 'swap-settings' })} />}
       <Row title={isServer ? 'Appearance' : 'Appearance and widgets'} meta={`${skin.name} skin, amounts in ${app.settings.balanceView === 'usd' && app.settings.prices ? 'US dollars' : app.settings.unit}${isServer ? '' : ', widgets'}`} onClick={() => open('look')} />
       {!isServer && !app.inDecoy && <Row title="Notifications" meta={notificationsSummary(app)} onClick={() => open('notifications')} />}
       <Row title="Spending" meta="Spending whole addresses together" onClick={() => open('spending')} />
