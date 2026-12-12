@@ -115,7 +115,7 @@ describe('pairing', () => {
     expect(again.paired).toBe(true);
     first.world.sent.length = 0;
     await again.refresh();
-    const login = first.world.sent.find((s) => s.req.url.endsWith('/json/login'))!;
+    const login = first.world.sent.find((s) => s.req.url.endsWith('/login'))!;
     expect(JSON.parse(login.req.body)).toEqual({ password: 'website-password' });
     expect(again.state.balances).toHaveLength(6);
   });
@@ -254,7 +254,7 @@ describe('when the app locks', () => {
     s.swap.forgetSession();
     s.world.sent.length = 0;
     await s.swap.refresh();
-    expect(s.world.sent[0].req.url.endsWith('/json/login')).toBe(true);
+    expect(s.world.sent[0].req.url.endsWith('/login')).toBe(true);
     expect(s.world.sent.slice(1).every((x) => x.req.headers.Cookie?.startsWith(`${BSX_COOKIE}=`))).toBe(true);
     expect(s.swap.paired).toBe(true);
   });

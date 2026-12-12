@@ -24,6 +24,8 @@ import {
 import { MockBasicSwap } from '../tools/bsx-mock/mock';
 
 const BASE = `https://${'a'.repeat(56)}.onion`;
+/** The JSON sign-in, wherever the node serves it */
+const isSignIn = (r: BsxHttpRequest) => /\/login$/.test(r.url) && r.headers['Content-Type'] === 'application/json';
 const XBT = 22;
 const BTC = 2;
 
@@ -120,11 +122,11 @@ describe('signing in', () => {
     const coins = await client.coins();
     await client.balances();
     expect(coins.find((c) => c.id === XBT)).toMatchObject({ ticker: 'BTCB2', shown: 'XBT', name: 'Bitcoin Blake2b' });
-    const logins = wire.sent.filter((r) => r.url.endsWith('/json/login'));
+    const logins = wire.sent.filter((r) => isSignIn(r));
     expect(logins).toHaveLength(1);
     expect(JSON.parse(logins[0].body)).toEqual({ password: 'website-password' });
     expect(logins[0].headers.Cookie).toBeUndefined();
-    for (const r of wire.sent.filter((x) => !x.url.endsWith('/json/login'))) {
+    for (const r of wire.sent.filter((x) => !isSignIn(x))) {
       expect(r.headers.Cookie).toContain(`${BSX_COOKIE}=`);
       expect(r.body).not.toContain('website-password');
       expect(r.headers.Authorization).toBeUndefined();
@@ -151,18 +153,41 @@ describe('signing in', () => {
     await expect(client.coins()).rejects.toThrow(/not as BasicSwap does/);
   });
 
+  it('signs in at /login, asked in JSON', async () => {
+    const { client, wire } = setup();
+    await client.coins();
+    expect(wire.sent[0].url).toBe(`${BASE}/login`);
+    expect(wire.sent[0].headers['Content-Type']).toBe('application/json');
+    expect(wire.sent.filter(isSignIn)).toHaveLength(1);
+  });
+
+  it('falls back to /json/login on a build that signs in there, sending the password to that node only', async () => {
+    const { client, wire } = setup({ signInUnderJson: true });
+    expect(await client.coins()).toHaveLength(6);
+    expect(wire.sent.filter(isSignIn).map((r) => r.url)).toEqual([`${BASE}/login`, `${BASE}/json/login`]);
+  });
+
+  it('does not call a password wrong when the path is what the node refused', async () => {
+    // Something that answers 401 "Unauthorized" to both sign-in paths isn't saying anything about the password
+    const http: BsxHttp = async () => ({ status: 401, body: '{"error":"Unauthorized"}' });
+    const e = await new BsxClient(BASE, http, 'pw').coins().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).badPassword).toBe(false);
+    expect((e as BsxError).message).toContain('not as BasicSwap does');
+  });
+
   it('signs in again, once, when the session lapsed', async () => {
     const { client, node, wire } = setup();
     await client.coins();
     node.expireSessions();
     expect(await client.balances()).toHaveLength(6);
-    expect(wire.sent.filter((r) => r.url.endsWith('/json/login'))).toHaveLength(2);
+    expect(wire.sent.filter((r) => isSignIn(r))).toHaveLength(2);
   });
 
   it('makes one sign-in serve calls that start together', async () => {
     const { client, wire } = setup();
     await Promise.all([client.coins(), client.balances(), client.offers()]);
-    expect(wire.sent.filter((r) => r.url.endsWith('/json/login'))).toHaveLength(1);
+    expect(wire.sent.filter((r) => isSignIn(r))).toHaveLength(1);
   });
 });
 
@@ -391,7 +416,7 @@ describe('the wallets’ lock', () => {
     const { client, wire } = setup({ locked: true });
     await client.openWalletsBySigningIn();
     expect(await client.walletsOpen()).toBe(true);
-    const form = wire.sent.find((r) => r.url.endsWith('/login') && !r.url.endsWith('/json/login'))!;
+    const form = wire.sent.find((r) => r.url.endsWith('/login') && r.headers['Content-Type'] !== 'application/json')!;
     expect(form.headers['Content-Type']).toBe('application/x-www-form-urlencoded');
     expect(form.body).toBe('password=website-password&unlock_wallets=1');
   });

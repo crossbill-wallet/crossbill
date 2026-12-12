@@ -25,6 +25,8 @@ export interface MockOptions {
   startosSignIn?: boolean;
   /** The wallets start closed, as after a restart */
   locked?: boolean;
+  /** A build that signs in at /json/login and has only the form at /login */
+  signInUnderJson?: boolean;
 }
 
 interface Coin {
@@ -94,6 +96,7 @@ export class MockBasicSwap {
   password: string;
   walletPassword: string;
   startosSignIn: boolean;
+  signInUnderJson: boolean;
   locked: boolean;
   sessions = new Set<string>();
   offers: Offer[] = [];
@@ -114,6 +117,7 @@ export class MockBasicSwap {
     this.walletPassword = o.walletPassword ?? 'wallet-password';
     this.startosSignIn = o.startosSignIn ?? true;
     this.locked = o.locked ?? false;
+    this.signInUnderJson = o.signInUnderJson ?? false;
     for (const c of MOCK_COINS) this.balances.set(c.ticker, 0n);
   }
 
@@ -420,9 +424,24 @@ export class MockBasicSwap {
     const signedIn = session != null && this.sessions.has(session);
     const out = (status: number, o: unknown): MockResponse => ({ status, body: typeof o === 'string' ? o : JSON.stringify(o) });
 
+    // Signing in asked for in JSON: at /login, as BasicSwap's http_server.py has it, or under /json on other builds
+    const jsonSignIn = this.signInUnderJson ? parts[0] === 'json' && parts[1] === 'login' : parts[0] === 'login' && parts.length === 1 && isJson;
+    if (jsonSignIn && req.method === 'POST') {
+      let password: unknown = null;
+      try {
+        password = (JSON.parse(req.body) as { password?: unknown }).password;
+      } catch {
+        password = null;
+      }
+      if (password !== this.password) return out(401, { error: 'Invalid password' });
+      const id = randomBytes(24).toString('base64url');
+      this.sessions.add(id);
+      return out(200, { success: true, session_id: id });
+    }
     // The sign-in page, as a form
     if (parts[0] === 'login' && parts.length === 1) {
       if (req.method !== 'POST') return out(200, '<html>Login Required</html>');
+      if (isJson) return out(401, '<html>Invalid password.</html>');
       const form = new URLSearchParams(req.body);
       if (form.get('password') !== this.password) return out(401, '<html>Invalid password.</html>');
       this.sessions.add(randomBytes(24).toString('base64url'));
@@ -431,18 +450,6 @@ export class MockBasicSwap {
     }
     if (parts[0] !== 'json') return signedIn ? out(200, '<html>BasicSwap</html>') : out(302, '');
 
-    if (parts[1] === 'login') {
-      let password: unknown = null;
-      try {
-        password = (JSON.parse(req.body) as { password?: unknown }).password;
-      } catch {
-        password = null;
-      }
-      if (!isJson || password !== this.password) return out(401, { error: 'Invalid password' });
-      const id = randomBytes(24).toString('base64url');
-      this.sessions.add(id);
-      return out(200, { success: true, session_id: id });
-    }
     if (!signedIn) return out(401, { error: 'Unauthorized' });
     if (req.method !== 'POST' && !GET_ALLOWED.has(parts[1] ?? '')) return out(405, { error: 'POST required' });
     try {
