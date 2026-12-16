@@ -155,11 +155,13 @@ If you run [BasicSwap on StartOS](https://github.com/connorslab/basicswap-starto
 
 That password can do everything on your BasicSwap, including withdrawals, so treat the iPhone accordingly; [SECURITY.md](SECURITY.md) has the details. The iPhone needs a passcode for Crossbill to keep it.
 
-**Buying XBT:** under **Buy**, choose the coin to pay with, enter how much you want, and tap **Plan my buy**. BasicSwap picks the cheapest offers (its Smart Buy), and Crossbill shows the plan to check before placing it. Or tap **Browse offers** and bid on one yourself. Your BasicSwap needs enough of the paying coin in its own wallet first: **Wallets** shows each coin's deposit address.
+**Buying XBT:** under **Buy**, choose the coin to pay with, enter how much you want, and tap **Smart Buy**. BasicSwap picks the cheapest offers, and Crossbill shows the plan to check before placing it. Or tap **Offer Order Book** and bid on one yourself. Your BasicSwap needs enough of the paying coin in its own wallet first: **Wallets** shows each coin's deposit address, and **New address** there makes a fresh one. While a deposit is unconfirmed, **Incoming** shows beside the connection's status.
+
+**Selling with an offer of your own:** under **Offer**, choose the coin to send and the coin to get, enter how much and the rate (**Market rate** fills one in from your BasicSwap's prices), and tap **Continue**. The terms start on BasicSwap's own choices: filled once, up for an hour, bids accepted automatically. Choose **I accept each one** to have every bid wait for you instead; it then shows as **Waiting for you** under Activity. **Your offers** lists what you've posted, and **Revoke offer** takes one off the order book. Leave a little in the wallet for the network fee: BasicSwap turns away an offer for all of it.
 
 **Getting coins out:** under **Wallets**, open a coin and tap **Withdraw**. For an XBT address of your own, leave Swap on DEX for the Wallet tab, copy a receive address, and come back: Crossbill keeps the withdrawal screen as you left it until the app locks.
 
-If Crossbill says it doesn't know whether BasicSwap got a request, look at **Activity** and the wallet's balance before doing anything else, then tap **I've checked**. To remove the pairing, use Settings, Swap on DEX, **Unpair from this BasicSwap**; to cut off a lost iPhone, run **Rotate website password** on BasicSwap in StartOS.
+If Crossbill says it doesn't know whether BasicSwap got a request, look at **Activity**, the wallet's balance and **Your offers** before doing anything else, then tap **I've checked**. To remove the pairing, use Settings, Swap on DEX, **Unpair from this BasicSwap**; to cut off a lost iPhone, run **Rotate website password** on BasicSwap in StartOS.
 
 ### Notifications (optional)
 

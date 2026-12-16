@@ -1,5 +1,26 @@
 # Changes
 
+## 0.8.0
+
+New:
+
+- **Offer, a fourth section of Swap on DEX.** Post an offer of your own from Crossbill, with the choices BasicSwap's "Create Single Offer" page starts on. Choose the coin BasicSwap's wallet sends and the coin it gets, how much, and the rate; **Market rate** fills in what your BasicSwap's own prices make it, and the cheapest competing offer is named under the field.
+- **Offer terms.** The smallest bid, how often the offer can be filled (one-time, until a fixed total is sold, or standing), how long it stays up (1 to 48 hours), and whether BasicSwap accepts matching bids by itself or each one waits for you. Left alone they are BasicSwap's own: filled once, up for an hour, bids accepted automatically. The lock time is BasicSwap's 24 hours.
+- **Your offers.** The offers your BasicSwap has posted, the ones up and the ones over, each marked Up, In a swap, Filled, Ended or Revoked. An offer opens to its terms and the bids on it, and **Revoke offer** takes it off the order book.
+- **Accepting a bid.** A bid on an offer whose bids wait for you shows as **Waiting for you**: on the offer, in Activity, and as a dot on Activity's name. It opens to one button, **Accept bid**. Left alone, it ends by itself.
+- **Posting an offer and accepting a bid are approved like a bid of your own:** the two-factor code when it's on, then Face ID or the app PIN, sent once and written down first.
+- **Incoming funds.** While coins are on their way into one of BasicSwap's wallets, **Incoming** shows beside the connection's status. A tap opens Wallets.
+- **New address,** beside Copy address on each of BasicSwap's wallets. The older addresses keep working.
+
+Changed:
+
+- **Plan my buy** is now **Smart Buy**, and **Browse offers** is now **Offer Order Book**, the names BasicSwap's own pages use. What they do is unchanged. The line counting the offers sits under the two buttons.
+- The coin to buy and the coin to pay with are chosen from a sheet that shows each coin's picture, name and what BasicSwap's wallet holds, so an empty wallet is plain before it's picked.
+- Activity shows the ten newest swaps, then **Load more** for ten at a time. It holds both kinds: **Buying** for your own bids and **Selling** for bids on your offers. Times read as "5 minutes ago".
+- XBT leads the Wallets section and the coin sheets.
+- On StartOS, the server passes on reading your offers and their bids, a new deposit address and revoking an offer with Swap spending off, since none of them moves anything. Posting an offer and accepting a bid need Swap spending on.
+- Crossbill 0.8.0 for iPhone is build 13.
+
 ## 0.7.0
 
 New:
