@@ -8,13 +8,16 @@
 // the person was on is kept for when they return (the controller keeps it; these screens only show it).
 //
 // Targets are larger here than elsewhere in the app: rows are 72 points and buttons 56, with room between them.
+//
+// A coin is always shown the way the Wallets tab shows it: its picture, its name and what BasicSwap's wallet holds.
+// That goes for the two coins of a buy as well, so nobody picks a coin to pay with that the wallet doesn't have.
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { bsxAmount, bsxBidCompleted, bsxBidSettled, bsxShownTicker, bsxTrim, type BsxBalance, type BsxBid, type BsxOffer, type BsxTimelineEntry, type BsxWallet } from '../core/basicswap';
+import { bsxAmount, bsxBidCompleted, bsxBidSettled, bsxShownTicker, bsxTrim, type BsxBalance, type BsxBid, type BsxCoin, type BsxOffer, type BsxTimelineEntry, type BsxWallet } from '../core/basicswap';
 import { swapError, type SwapSection, type SwapSpend } from '../app/swap';
 import { ShrikeNative } from '../app/native';
 import { isServer } from '../app/target';
-import { Chevron, Field, Qr, Screen, SecondFactorField, Toggle, codeReady, copyText, timeAgo, useApp, useNav, type TabName } from './kit';
+import { Chevron, Field, Qr, Screen, SecondFactorField, Sheet, Toggle, codeReady, copyText, timeAgo, useApp, useNav, type TabName } from './kit';
 
 /** Where the leave box sends the person when they came by the back link or a swipe, not a tab. */
 const BACK = 'back';
@@ -34,6 +37,85 @@ function CoinIcon({ ticker }: { ticker: string }) {
     <span className="swap-coin letters" aria-hidden>
       {bsxShownTicker(ticker).slice(0, 4)}
     </span>
+  );
+}
+
+/** What one of BasicSwap's wallets holds, with its worth in dollars under it. An empty wallet reads as a quiet 0. */
+function Held({ w, price }: { w: BsxBalance; price: string | undefined }) {
+  const none = w.haveData && bsxAmount(w.balance) == null;
+  const dollars = none ? null : usd(w.balance, price);
+  return (
+    <div className={`swap-amount${none ? ' none' : ''}`}>
+      <div className="mono">
+        {w.haveData ? bsxTrim(w.balance) : '...'} {w.shown}
+      </div>
+      {dollars && w.haveData && <div className="meta mono">{dollars}</div>}
+    </div>
+  );
+}
+
+function Tick() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden>
+      <path d="M4.5 11.5l4.2 4.2 8.8-9.4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * One coin of a trade, and the sheet it is chosen from. The button and each row of the sheet show the coin as the
+ * Wallets tab does. `exclude` is the trade's other coin, which can't be chosen twice.
+ */
+function CoinPicker({ id, label, value, exclude, paying, hint, onPick }: { id: string; label: string; value: number; exclude: number; paying?: boolean; hint?: ReactNode; onPick: (id: number) => void }) {
+  const swap = useApp().swap;
+  const s = swap.state;
+  const [open, setOpen] = useState(false);
+  const chosen = swap.coin(value);
+  const held = (c: BsxCoin) => s.balances.find((b) => b.id === c.id) ?? null;
+  const mine = chosen ? held(chosen) : null;
+  const coins = s.coins.filter((c) => c.active && c.id !== exclude);
+  return (
+    <Field label={label} htmlFor={id} hint={hint}>
+      <button id={id} type="button" className="swap-coin-pick" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        {chosen && <CoinIcon ticker={chosen.ticker} />}
+        <span className="main">{chosen?.name ?? 'Choose a coin'}</span>
+        {chosen && mine && <Held w={mine} price={s.prices[chosen.ticker]} />}
+        <span className="go" aria-hidden>
+          <Chevron dir="down" />
+        </span>
+      </button>
+      {open && (
+        <Sheet title={label} onClose={() => setOpen(false)}>
+          <div className="swap-rows">
+            {coins.map((c) => {
+              const w = held(c);
+              const on = c.id === value;
+              return (
+                <button
+                  key={c.id}
+                  className={`row${on ? ' chosen' : ''}`}
+                  aria-pressed={on}
+                  onClick={() => {
+                    setOpen(false);
+                    if (!on) onPick(c.id);
+                  }}
+                >
+                  <CoinIcon ticker={c.ticker} />
+                  <div className="main">
+                    <div className="title">{c.name}</div>
+                  </div>
+                  {w && <Held w={w} price={s.prices[c.ticker]} />}
+                  <span className="tick">{on && <Tick />}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="note">
+            Amounts are what each BasicSwap wallet holds now.{paying ? ' An empty wallet can’t pay for a swap: deposit to it under Wallets first.' : ''}
+          </p>
+        </Sheet>
+      )}
+    </Field>
   );
 }
 
@@ -313,11 +395,12 @@ function HomeScreen({ onBack }: { onBack: () => void }) {
   return (
     <div className="screen">
       <SwapBand back="Market" onBack={onBack} title="Swap on DEX">
-        <div className="status-slot" role="status" aria-live="polite">
+        <div className="status-slot swap-status" role="status" aria-live="polite">
           <div className={`status on${s.loading && !s.updatedAt ? ' busy' : ''}`}>
             {s.loading && !s.updatedAt ? <span className="spinner" /> : <span className={`glint ${s.error || s.walletsOpen === false ? 'warn' : s.updatedAt ? 'on' : ''}`} />}
             <span className="msg">{status}</span>
           </div>
+          <Incoming />
         </div>
       </SwapBand>
       <main className="body">
@@ -337,15 +420,43 @@ function HomeScreen({ onBack }: { onBack: () => void }) {
   );
 }
 
+/**
+ * Coins on their way into one of BasicSwap's wallets, beside the connection's status for as long as they are
+ * unconfirmed. A tap goes to Wallets, where the row says the same.
+ */
+function Incoming() {
+  const swap = useApp().swap;
+  const coming = swap.incoming;
+  if (coming.length === 0) return null;
+  const one = coming.length === 1 ? coming[0] : null;
+  const words = one ? `Incoming ${bsxTrim(one.pending)} ${one.shown}` : `Incoming to ${coming.length} wallets`;
+  return (
+    <button className="status on swap-incoming" aria-label={`${words}. Show the wallets`} onClick={() => swap.setSection('wallets')}>
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+        <path d="M7 1.5v10M2.8 7.6 7 11.8l4.2-4.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <span className="msg">
+        {one ? (
+          <>
+            Incoming <span className="mono">{bsxTrim(one.pending)}</span> {one.shown}
+          </>
+        ) : (
+          words
+        )}
+      </span>
+    </button>
+  );
+}
+
 // ------------------------------------------------------------------------------------------------------- Buy
 
 function BuySection() {
   const app = useApp();
   const swap = app.swap;
   const s = swap.state;
-  const coins = s.coins.filter((c) => c.active);
   const receive = swap.coin(s.pair.receive);
   const pay = swap.coin(s.pair.pay);
+  const paying = s.balances.find((b) => b.id === s.pair.pay) ?? null;
   const best = s.offers[0];
   const amount = swap.draft('buy.amount');
   const [busy, setBusy] = useState(false);
@@ -364,29 +475,17 @@ function BuySection() {
     }
   };
   return (
-    <>
-      <Field label="I want to buy" htmlFor="swap-receive">
-        <select id="swap-receive" className="input swap-pick" value={s.pair.receive} onChange={(e) => void swap.setPair({ receive: Number(e.target.value), pay: s.pair.pay })}>
-          {coins
-            .filter((c) => c.id !== s.pair.pay)
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.shown})
-              </option>
-            ))}
-        </select>
-      </Field>
-      <Field label="Pay with" htmlFor="swap-pay">
-        <select id="swap-pay" className="input swap-pick" value={s.pair.pay} onChange={(e) => void swap.setPair({ receive: s.pair.receive, pay: Number(e.target.value) })}>
-          {coins
-            .filter((c) => c.id !== s.pair.receive)
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.shown})
-              </option>
-            ))}
-        </select>
-      </Field>
+    <div className="swap-fields">
+      <CoinPicker id="swap-receive" label="I want to buy" value={s.pair.receive} exclude={s.pair.pay} onPick={(id) => void swap.setPair({ receive: id, pay: s.pair.pay })} />
+      <CoinPicker
+        id="swap-pay"
+        label="Pay with"
+        paying
+        value={s.pair.pay}
+        exclude={s.pair.receive}
+        hint={paying && paying.haveData && bsxAmount(paying.balance) == null ? `This wallet is empty. Deposit ${paying.shown} under Wallets before you buy.` : undefined}
+        onPick={(id) => void swap.setPair({ receive: s.pair.receive, pay: id })}
+      />
       {s.walletsOpen !== false && (
         <>
           <Field label={`How much ${receive?.shown ?? ''}`} htmlFor="swap-amount" hint={cost ? `About ${cost} ${pay?.shown ?? ''} at the best rate now` : undefined}>
@@ -394,7 +493,10 @@ function BuySection() {
           </Field>
           {error && <div className="banner error">{error}</div>}
           <button className="btn primary swap-wide" disabled={busy || !bsxAmount(amount) || s.offers.length === 0} onClick={() => void plan()}>
-            {busy ? 'Planning' : 'Plan my buy'}
+            {busy ? 'Planning' : 'Smart Buy'}
+          </button>
+          <button className="btn secondary swap-wide swap-gap" disabled={s.offers.length === 0} onClick={() => swap.open({ screen: 'offers' })}>
+            Offer Order Book
           </button>
           <p className="note swap-summary">
             {s.offers.length === 0
@@ -403,12 +505,9 @@ function BuySection() {
                 : `No one is offering ${receive?.shown ?? 'that'} for ${pay?.shown ?? 'that'} right now.`
               : `${s.offers.length} ${s.offers.length === 1 ? 'offer' : 'offers'}, from ${best.rate} ${pay?.shown ?? ''} for one ${receive?.shown ?? ''}.`}
           </p>
-          <button className="btn secondary swap-wide" disabled={s.offers.length === 0} onClick={() => swap.open({ screen: 'offers' })}>
-            Browse offers
-          </button>
         </>
       )}
-    </>
+    </div>
   );
 }
 
@@ -443,7 +542,7 @@ function OffersScreen({ onBack }: { onBack: () => void }) {
   const pay = swap.coin(s.pair.pay);
   return (
     <div className="screen">
-      <SwapBand back="Buy" onBack={onBack} title="Offers" sub={`${receive?.shown ?? ''} paid with ${pay?.shown ?? ''}, cheapest first`} />
+      <SwapBand back="Buy" onBack={onBack} title="Offer Order Book" sub={`${receive?.shown ?? ''} paid with ${pay?.shown ?? ''}, cheapest first`} />
       <main className="body">
         {s.offers.length === 0 ? (
           <div className="empty">
@@ -487,7 +586,7 @@ function OfferScreen({ id, onBack }: { id: string; onBack: () => void }) {
   };
   return (
     <div className="screen">
-      <SwapBand back="Offers" onBack={onBack} title={offer ? `Offer for ${get}` : 'Offer'} sub={offer ? `Pay with ${pay}` : ' '} />
+      <SwapBand back="Order Book" onBack={onBack} title={offer ? `Offer for ${get}` : 'Offer'} sub={offer ? `Pay with ${pay}` : ' '} />
       <main className="body">
         {error && <div className="banner error">{error}</div>}
         {offer === null && (
@@ -588,6 +687,7 @@ function BidCard({ b, onOpen }: { b: BsxBid; onOpen: () => void }) {
 function ActivitySection() {
   const swap = useApp().swap;
   const s = swap.state;
+  const [busy, setBusy] = useState(false);
   if (s.walletsOpen === false) return null;
   if (s.bids.length === 0) {
     return (
@@ -597,11 +697,30 @@ function ActivitySection() {
       </div>
     );
   }
+  const shown = s.bids.slice(0, s.activityShown);
+  const more = async () => {
+    setBusy(true);
+    try {
+      await swap.showMoreActivity();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <>
-      {s.bids.map((b) => (
+      {shown.map((b) => (
         <BidCard key={b.id} b={b} onOpen={() => swap.open({ screen: 'bid', id: b.id })} />
       ))}
+      {swap.moreActivity && (
+        <>
+          <button className="btn secondary swap-wide" disabled={busy} onClick={() => void more()}>
+            {busy ? 'Loading' : 'Load more'}
+          </button>
+          <p className="note swap-gap" style={{ textAlign: 'center' }}>
+            Showing the {shown.length} newest.
+          </p>
+        </>
+      )}
     </>
   );
 }
@@ -813,7 +932,6 @@ function PlanScreen({ onBack }: { onBack: () => void }) {
 // --------------------------------------------------------------------------------------------------- Wallets
 
 function WalletRow({ w, price, onOpen }: { w: BsxBalance; price: string | undefined; onOpen: () => void }) {
-  const dollars = usd(w.balance, price);
   return (
     <button className="row" onClick={onOpen}>
       <CoinIcon ticker={w.ticker} />
@@ -825,12 +943,7 @@ function WalletRow({ w, price, onOpen }: { w: BsxBalance; price: string | undefi
           </div>
         )}
       </div>
-      <div className="swap-amount">
-        <div className="mono">
-          {w.haveData ? bsxTrim(w.balance) : '...'} {w.shown}
-        </div>
-        {dollars && w.haveData && <div className="meta mono">{dollars}</div>}
-      </div>
+      <Held w={w} price={price} />
       <span className="go" aria-hidden>
         <Chevron dir="right" />
       </span>
@@ -866,6 +979,24 @@ function WalletScreen({ ticker, onBack }: { ticker: string; onBack: () => void }
   const [wallet, setWallet] = useState<BsxWallet | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [making, setMaking] = useState(false);
+  const [made, setMade] = useState(false);
+  // A fresh address from the node. The picture and the text above the buttons change to it
+  const another = async () => {
+    setMaking(true);
+    setError(null);
+    try {
+      const address = await swap.newAddress(ticker);
+      setWallet((w) => (w ? { ...w, depositAddress: address } : w));
+      setCopied(false);
+      setMade(true);
+      setTimeout(() => setMade(false), 2000);
+    } catch (e) {
+      setError(swapError(e));
+    } finally {
+      setMaking(false);
+    }
+  };
   useEffect(() => {
     let alive = true;
     swap.wallet(ticker).then(
@@ -896,16 +1027,23 @@ function WalletScreen({ ticker, onBack }: { ticker: string; onBack: () => void }
               <>
                 <Qr text={wallet.depositAddress} />
                 <p className="mono swap-address">{wallet.depositAddress}</p>
-                <button
-                  className="btn secondary swap-wide"
-                  onClick={async () => {
-                    setCopied(await copyText(wallet.depositAddress));
-                    setTimeout(() => setCopied(false), 2000);
-                  }}
-                >
-                  {copied ? 'Copied' : 'Copy address'}
-                </button>
-                <p className="note swap-gap">This address belongs to BasicSwap’s {shown} wallet on your server, not to a Crossbill wallet. Coins sent here can be swapped.</p>
+                <div className="swap-two flat">
+                  <button
+                    className="btn secondary"
+                    onClick={async () => {
+                      setCopied(await copyText(wallet.depositAddress));
+                      setTimeout(() => setCopied(false), 2000);
+                    }}
+                  >
+                    {copied ? 'Copied' : 'Copy address'}
+                  </button>
+                  <button className="btn secondary" disabled={making} onClick={() => void another()}>
+                    {making ? 'Making one' : made ? 'New address made' : 'New address'}
+                  </button>
+                </div>
+                <p className="note">
+                  This address belongs to BasicSwap’s {shown} wallet on your server, not to a Crossbill wallet. A new address doesn’t retire the old ones: coins sent to any of them arrive.
+                </p>
               </>
             ) : (
               <p className="note">BasicSwap gave no address for this wallet yet.</p>

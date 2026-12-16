@@ -126,6 +126,7 @@ const SWAP_READS: readonly RegExp[] = [
   new RegExp(`^/json/bids/${SWAP_ID}/states$`),
   /^\/json\/walletbalances$/,
   new RegExp(`^/json/wallets/${SWAP_TICKER}$`),
+  new RegExp(`^/json/wallets/${SWAP_TICKER}/nextdepositaddr$`),
   /^\/json\/coinprices$/,
   /^\/json\/unlock$/,
   /^\/json\/lock$/,

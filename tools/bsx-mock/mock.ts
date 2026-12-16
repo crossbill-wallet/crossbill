@@ -106,6 +106,10 @@ export class MockBasicSwap {
   bids: Bid[] = [];
   /** Balances by ticker, in each coin's smallest unit */
   balances = new Map<string, bigint>();
+  /** Coins on their way in and not confirmed yet, by ticker */
+  pending = new Map<string, bigint>();
+  /** How many deposit addresses each wallet has handed out, by ticker */
+  addresses = new Map<string, number>();
   withdrawals: { ticker: string; body: Record<string, unknown>; txid: string }[] = [];
   /** Every request, for the tests to look through */
   seen: MockRequest[] = [];
@@ -134,6 +138,22 @@ export class MockBasicSwap {
   fund(ticker: string, amount: string): void {
     const c = this.coin(ticker);
     this.balances.set(c.ticker, toUnits(amount, c.decimals));
+  }
+
+  /** Coins seen arriving in a wallet and not confirmed yet. "0" clears them. */
+  incoming(ticker: string, amount: string): void {
+    const c = this.coin(ticker);
+    this.pending.set(c.ticker, toUnits(amount, c.decimals));
+  }
+
+  /** A bid of this node's own, placed as if from its own page. */
+  addBid(offerId: string, amount: string): string {
+    return this.newBid(offerId, amount, null, null).id;
+  }
+
+  private depositAddress(c: Coin): string {
+    const n = this.addresses.get(c.ticker) ?? 1;
+    return n === 1 ? `pretend-${c.ticker.toLowerCase()}-address` : `pretend-${c.ticker.toLowerCase()}-address-${n}`;
   }
 
   /** An offer selling `amount` of `sell` for `pay`, at `rate` of `pay` for one `sell`. */
@@ -353,7 +373,7 @@ export class MockBasicSwap {
         id: c.id,
         name: c.name,
         balance: fromUnits(this.balances.get(c.ticker) ?? 0n, c.decimals),
-        pending: '0.0',
+        pending: (this.pending.get(c.ticker) ?? 0n) > 0n ? fromUnits(this.pending.get(c.ticker)!, c.decimals) : '0.0',
         ticker: c.ticker,
         symbol: c.ticker === 'BTCB2' ? 'XBT' : c.ticker,
         connection_type: 'rpc',
@@ -391,10 +411,15 @@ export class MockBasicSwap {
         if (method !== 'POST') throw new NodeError('POST required');
         return this.withdraw(c.ticker, d);
       }
+      if (path[2] === 'nextdepositaddr') {
+        this.addresses.set(c.ticker, (this.addresses.get(c.ticker) ?? 1) + 1);
+        return this.depositAddress(c);
+      }
+      if (path[2]) throw new NodeError('Unknown command');
       return {
-        deposit_address: `pretend-${c.ticker.toLowerCase()}-address`,
+        deposit_address: this.depositAddress(c),
         balance: fromUnits(this.balances.get(c.ticker) ?? 0n, c.decimals),
-        unconfirmed: '0',
+        unconfirmed: fromUnits(this.pending.get(c.ticker) ?? 0n, c.decimals),
         expected_seed: true,
         encrypted: true,
         locked: false,
@@ -464,7 +489,8 @@ export class MockBasicSwap {
       let data: Record<string, unknown> = {};
       if (req.method === 'POST' && req.body !== '') data = JSON.parse(req.body) as Record<string, unknown>;
       else if (req.method === 'POST' && ['bids', 'sentbids'].includes(parts[1] ?? '') && parts.length > 2) throw new NodeError('No post data');
-      return out(200, this.json(parts.slice(1), req.method, data));
+      // Every answer is JSON, a bare string included: a new address comes back in quotes
+      return out(200, JSON.stringify(this.json(parts.slice(1), req.method, data)));
     } catch (e) {
       // The node turns anything a handler throws into { error }, with status 200
       return out(200, { error: e instanceof Error ? e.message : String(e) });

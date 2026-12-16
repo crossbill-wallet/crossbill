@@ -14,6 +14,7 @@
 //   GET  /json/walletbalances             every wallet's balance
 //   GET  /json/wallets/<ticker>           one wallet, with its deposit address
 //   POST /json/wallets/<ticker>/withdraw  { address, value, subfee } or { address, sweepall }
+//   POST /json/wallets/<ticker>/nextdepositaddr  a fresh deposit address for that wallet
 //
 // The node has one password, the website password, and no narrower key: whoever holds it can do everything the
 // web page can. Signing in gives a session id, which goes back in a Cookie header. An offer's coin_from is the
@@ -744,6 +745,17 @@ export class BsxClient {
 
   async wallet(ticker: string): Promise<BsxWallet> {
     return parseWallet(await this.call('GET', `/json/wallets/${requireTicker(ticker)}`));
+  }
+
+  /**
+   * A fresh deposit address for one wallet. The node shows it as the wallet's address from then on, and coins sent
+   * to an earlier address still arrive.
+   */
+  async newDepositAddress(ticker: string): Promise<string> {
+    const a = readJson(await this.call('POST', `/json/wallets/${requireTicker(ticker)}/nextdepositaddr`, { body: {} }));
+    const address = typeof a === 'string' ? a.trim() : '';
+    if (!address || /\s/.test(address) || address.length > 300) throw new BsxError(200, 'Your BasicSwap sent no new address.');
+    return address;
   }
 
   /** Prices in US dollars by the node's ticker, from the node's own price sources. */

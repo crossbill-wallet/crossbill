@@ -48,6 +48,16 @@ const TOR_SLACK_MS = 30_000;
 export const SWAP_XBT = 22;
 export const SWAP_BTC = 2;
 
+/** How many swaps Activity shows before "Load more", and how many each tap adds. */
+export const SWAP_ACTIVITY_PAGE = 10;
+/** The fewest swaps asked of the node at a time, so a few taps of "Load more" need no second reading. */
+const BIDS_AT_LEAST = 50;
+
+/** XBT leads every list of coins here, then the rest in the node's own order. */
+function xbtFirst<T extends { id: number }>(list: T[]): T[] {
+  return [...list.filter((c) => c.id === SWAP_XBT), ...list.filter((c) => c.id !== SWAP_XBT)];
+}
+
 /** What the app keeps about the paired BasicSwap. No secret: the password is in the Keychain. */
 export interface SwapLink {
   /** Scheme and host, as parseBsxAddress gives it */
@@ -116,6 +126,8 @@ export interface SwapState {
   offers: BsxOffer[];
   /** The node's own bids and swaps, newest first */
   bids: BsxBid[];
+  /** How many of them Activity shows: ten, and ten more for each "Load more" */
+  activityShown: number;
   /** Whether the node's wallets are open. Null until the node has said. */
   walletsOpen: boolean | null;
   /** The StartOS server's Swap spending switch is off: bids and withdrawals would be refused there */
@@ -192,6 +204,7 @@ function emptyState(): SwapState {
     pair: { receive: SWAP_XBT, pay: SWAP_BTC },
     offers: [],
     bids: [],
+    activityShown: SWAP_ACTIVITY_PAGE,
     walletsOpen: null,
     spendingOff: false,
     loading: false,
@@ -216,6 +229,8 @@ export class SwapController {
   private drafts = new Map<string, string>();
   /** A bid or withdrawal is being approved or sent: no second one starts meanwhile */
   private sending = false;
+  /** How many swaps the last reading asked the node for. Fewer came back: the node has no more. */
+  private bidsAsked = 0;
 
   constructor(host: SwapHost) {
     this.host = host;
@@ -299,7 +314,7 @@ export class SwapController {
     if (!password) throw new Error('Enter BasicSwap’s website password. In StartOS, open BasicSwap, then Actions, Show website password.');
     const client = new BsxClient(base, this.transport(base), password);
     await client.signIn();
-    const coins = await client.coins();
+    const coins = xbtFirst(await client.coins());
     if (coins.length === 0) throw new Error('That address answered, but not as BasicSwap does. Check the address.');
     await this.host.vaultSet(SWAP_PASSWORD_KEY, password);
     const link: SwapLink = { base, pairedAt: this.host.now() };
@@ -328,7 +343,7 @@ export class SwapController {
     this.client?.signOut();
     this.client = null;
     this.drafts.clear();
-    this.state = { ...this.state, places: [HOME], section: 'buy', leaving: null, planned: null, notice: null };
+    this.state = { ...this.state, places: [HOME], section: 'buy', leaving: null, planned: null, notice: null, activityShown: SWAP_ACTIVITY_PAGE };
   }
 
   // ------------------------------------------------------------------------------------------- reading
@@ -371,10 +386,10 @@ export class SwapController {
     this.set({ loading: true });
     try {
       const client = await this.linked();
-      const coins = this.state.coins.length ? this.state.coins : await client.coins();
+      const coins = this.state.coins.length ? this.state.coins : xbtFirst(await client.coins());
       // Balances answer while the wallets are closed; the rest answer with the lock error
       // A second face of a coin already listed (Litecoin's MWEB balance) has no wallet of its own to show
-      const balances = (await client.balances()).filter((b) => coins.some((c) => c.id === b.id));
+      const balances = xbtFirst((await client.balances()).filter((b) => coins.some((c) => c.id === b.id)));
       this.set({ coins, balances });
       const open = await client.walletsOpen();
       if (!open) {
@@ -382,17 +397,50 @@ export class SwapController {
         return;
       }
       const { receive, pay } = this.state.pair;
+      const asked = this.bidsWanted();
       const [bids, offers, prices] = await Promise.all([
-        client.myBids({ limit: 50 }),
+        client.myBids({ limit: asked }),
         client.offers({ coinFrom: receive, coinTo: pay }),
         client.prices(coins.filter((c) => c.active).map((c) => c.ticker)).catch(() => this.state.prices),
       ]);
       // The pair may have changed while the book was being read: keep the book only if it is still the one asked for
       const same = this.state.pair.receive === receive && this.state.pair.pay === pay;
+      this.bidsAsked = asked;
       this.set({ bids, prices, ...(same ? { offers } : {}), walletsOpen: true, loading: false, error: null, needsPairing: null, updatedAt: this.host.now() });
     } catch (e) {
       this.failed(e);
     }
+  }
+
+  /** One more than Activity shows, so it knows whether "Load more" has anything to load. */
+  private bidsWanted(): number {
+    return Math.max(BIDS_AT_LEAST, this.state.activityShown + SWAP_ACTIVITY_PAGE) + 1;
+  }
+
+  /** Whether there are swaps beyond the ones Activity shows. */
+  get moreActivity(): boolean {
+    return this.state.bids.length > this.state.activityShown;
+  }
+
+  /** "Load more": ten more swaps show, read from the node when the ones in hand run out. */
+  async showMoreActivity(): Promise<void> {
+    const shown = this.state.activityShown + SWAP_ACTIVITY_PAGE;
+    this.set({ activityShown: shown });
+    // The node sent everything it had last time, or enough is in hand to show these and tell what follows
+    if (this.state.bids.length < this.bidsAsked || this.state.bids.length > shown) return;
+    try {
+      const asked = this.bidsWanted();
+      const bids = await (await this.linked()).myBids({ limit: asked });
+      this.bidsAsked = asked;
+      this.set({ bids });
+    } catch (e) {
+      this.failed(e);
+    }
+  }
+
+  /** The wallets with coins on their way in: seen by the node, not confirmed yet. */
+  get incoming(): BsxBalance[] {
+    return this.state.balances.filter((b) => bsxAmount(b.pending) != null);
   }
 
   /** Chooses the pair to trade and reads its order book. */
@@ -423,6 +471,11 @@ export class SwapController {
 
   async wallet(ticker: string): Promise<BsxWallet> {
     return (await this.linked()).wallet(ticker);
+  }
+
+  /** A fresh deposit address for one of the node's wallets. It moves nothing, so it asks for no approval. */
+  async newAddress(ticker: string): Promise<string> {
+    return (await this.linked()).newDepositAddress(ticker);
   }
 
   coin(key: number | string): BsxCoin | null {

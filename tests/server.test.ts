@@ -592,6 +592,18 @@ describe('Swap on DEX', () => {
     await s.close();
   });
 
+  it('passes a request for a new deposit address on with Swap spending off, since it moves nothing', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    const client = swapClient(p);
+    const first = (await client.wallet('BTCB2')).depositAddress;
+    const second = await client.newDepositAddress('BTCB2');
+    expect(second).not.toBe(first);
+    expect((await client.wallet('BTCB2')).depositAddress).toBe(second);
+    expect(bsxSeen.some((x) => x.path === '/json/wallets/BTCB2/nextdepositaddr' && x.method === 'POST')).toBe(true);
+    await s.close();
+  });
+
   it('refuses bids and withdrawals while Swap spending is off, in a way the app reads as nothing sent', async () => {
     const s = await start(tor());
     const p = await signedIn(s);
@@ -636,7 +648,7 @@ describe('Swap on DEX', () => {
     const s = await start(tor());
     const p = await signedIn(s);
     s.store.updateSettings({ swapSpending: true });
-    for (const path of ['/json/getcoinseed', '/json/wallets/BTC/createutxo', '/json/revokeoffer/' + 'ab'.repeat(28), '/json/offers/new', '/settings', '/json/../settings', '/shutdown/abc', '/json/wallets/btc', '/json/identities/x']) {
+    for (const path of ['/json/getcoinseed', '/json/wallets/BTC/createutxo', '/json/wallets/BTC/reseed', '/json/wallets/BTC/nextdepositaddr/x', '/json/wallets/BTC/newstealthaddress', '/json/revokeoffer/' + 'ab'.repeat(28), '/json/offers/new', '/settings', '/json/../settings', '/shutdown/abc', '/json/wallets/btc', '/json/identities/x']) {
       const res = await p.relay({ kind: 'swap', url: `http://${BSX_ONION}${path}`, body: '{}' });
       expect(res.status).toBe(403);
     }
