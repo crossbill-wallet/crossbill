@@ -466,6 +466,41 @@ describe('wallets and withdrawals', () => {
     expect(await client.wallet('BTCB2')).toMatchObject({ balance: '1.25', depositAddress: 'pretend-btcb2-address', expectedSeed: true });
   });
 
+  it('reads what is on its way into a wallet beside what it holds', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '1.25');
+    node.incoming('BTCB2', '0.5');
+    const all = await client.balances();
+    expect(all.find((b) => b.ticker === 'BTCB2')).toMatchObject({ balance: '1.25', pending: '0.5' });
+    expect(all.find((b) => b.ticker === 'BTC')?.pending).toBe('0.0');
+    expect((await client.wallet('BTCB2')).unconfirmed).toBe('0.5');
+  });
+
+  it('asks for a new deposit address, which the wallet shows from then on', async () => {
+    const { client, wire } = setup();
+    const first = (await client.wallet('BTCB2')).depositAddress;
+    const second = await client.newDepositAddress('btcb2');
+    expect(second).toBe('pretend-btcb2-address-2');
+    expect(second).not.toBe(first);
+    expect((await client.wallet('BTCB2')).depositAddress).toBe(second);
+    const sent = wire.sent.find((r) => r.url.endsWith('/nextdepositaddr'))!;
+    expect(sent.method).toBe('POST');
+    expect(sent.url).toBe(`${BASE}/json/wallets/BTCB2/nextdepositaddr`);
+  });
+
+  it('sends nothing for a coin that can’t be one, and passes on why the node made no address', async () => {
+    const { client, wire } = setup();
+    await client.signIn();
+    wire.sent.length = 0;
+    await expect(client.newDepositAddress('../getcoinseed')).rejects.toThrow('Not a coin');
+    expect(wire.sent).toHaveLength(0);
+    const closed = setup({ locked: true });
+    const e = await closed.client.newDepositAddress('BTCB2').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).locked).toBe(true);
+    await expect(client.newDepositAddress('DOGE')).rejects.toThrow('Unknown coin');
+  });
+
   it('reads prices in dollars by the node’s ticker', async () => {
     const { client } = setup();
     expect(await client.prices(['BTCB2', 'BTC'])).toEqual({ BTCB2: '184.2', BTC: '48180' });

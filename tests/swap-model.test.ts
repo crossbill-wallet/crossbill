@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { BSX_COOKIE, type BsxHttpRequest } from '../src/core/basicswap';
-import { SWAP_FILE, SWAP_PASSWORD_KEY, SWAP_PLAN_FRESH_MS, SWAP_UNSURE_FILE, SwapController, type SwapHost } from '../src/app/swap';
+import { SWAP_ACTIVITY_PAGE, SWAP_FILE, SWAP_PASSWORD_KEY, SWAP_PLAN_FRESH_MS, SWAP_UNSURE_FILE, SwapController, type SwapHost } from '../src/app/swap';
 import { MockBasicSwap } from '../tools/bsx-mock/mock';
 
 const ONION = `https://${'a'.repeat(56)}.onion`;
@@ -207,8 +207,36 @@ describe('reading', () => {
 
   it('leaves out Litecoin’s MWEB balance, which is a second face of Litecoin and not a wallet of its own', async () => {
     const s = await paired({ node: { mweb: true } });
-    expect(s.swap.state.balances.map((b) => b.name)).toEqual(['Bitcoin', 'Litecoin', 'Monero', 'Ethereum', 'USDC (Arc)', 'Bitcoin Blake2b']);
+    expect(s.swap.state.balances.map((b) => b.name)).toEqual(['Bitcoin Blake2b', 'Bitcoin', 'Litecoin', 'Monero', 'Ethereum', 'USDC (Arc)']);
     expect(new Set(s.swap.state.balances.map((b) => b.id)).size).toBe(6);
+  });
+
+  it('puts XBT first among the wallets and the coins to choose from, and leaves the rest in the node’s order', async () => {
+    const s = await paired();
+    expect(s.swap.state.balances.map((b) => b.shown)).toEqual(['XBT', 'BTC', 'LTC', 'XMR', 'ETH', 'USDC']);
+    expect(s.swap.state.coins.map((c) => c.shown)).toEqual(['XBT', 'BTC', 'LTC', 'XMR', 'ETH', 'USDC']);
+    // The same after the app locked and read everything again
+    s.swap.forgetSession();
+    await s.swap.refresh();
+    expect(s.swap.state.balances[0].shown).toBe('XBT');
+  });
+
+  it('says which wallets have coins on their way in, for as long as they are unconfirmed', async () => {
+    const s = await paired();
+    expect(s.swap.incoming).toEqual([]);
+    s.node.incoming('BTCB2', '0.5');
+    await s.swap.refresh();
+    expect(s.swap.incoming.map((b) => [b.shown, b.pending])).toEqual([['XBT', '0.5']]);
+    s.node.incoming('XMR', '1.25');
+    await s.swap.refresh();
+    expect(s.swap.incoming.map((b) => b.shown)).toEqual(['XBT', 'XMR']);
+    // Confirmed: the balance has them and nothing is on its way
+    s.node.incoming('BTCB2', '0');
+    s.node.incoming('XMR', '0');
+    s.node.fund('BTCB2', '0.5');
+    await s.swap.refresh();
+    expect(s.swap.incoming).toEqual([]);
+    expect(s.swap.state.balances[0]).toMatchObject({ shown: 'XBT', balance: '0.5' });
   });
 
   it('reads another pair’s book when the pair changes', async () => {
@@ -256,6 +284,92 @@ describe('reading', () => {
     await s.swap.refresh();
     expect((await s.swap.offer(offer))?.amountFrom).toBe('0.25');
     expect((await s.swap.wallet('BTC')).depositAddress).toBe('pretend-btc-address');
+  });
+
+  it('asks the node for a new deposit address without asking for approval, and the wallet shows it from then on', async () => {
+    const s = await paired();
+    const first = (await s.swap.wallet('BTCB2')).depositAddress;
+    const second = await s.swap.newAddress('BTCB2');
+    expect(second).not.toBe(first);
+    expect((await s.swap.wallet('BTCB2')).depositAddress).toBe(second);
+    expect(await s.swap.newAddress('BTCB2')).not.toBe(second);
+    // Another wallet's address is untouched, and nothing was asked of the person
+    expect((await s.swap.wallet('BTC')).depositAddress).toBe('pretend-btc-address');
+    expect(s.world.asked).toEqual([]);
+  });
+
+  it('gives the node’s reason when it can’t make an address, and makes none in a duress session', async () => {
+    const s = await paired({ node: { locked: true } });
+    await expect(s.swap.newAddress('BTCB2')).rejects.toThrow(/must be unlocked/);
+    const t = await paired();
+    t.world.decoy = true;
+    t.world.sent.length = 0;
+    await expect(t.swap.newAddress('BTCB2')).rejects.toThrow('isn’t paired');
+    expect(t.world.sent).toHaveLength(0);
+  });
+});
+
+describe('Activity', () => {
+  /** A node with `n` bids of its own, the newest last placed. */
+  async function withBids(n: number) {
+    const s = setup();
+    s.node.fund('BTC', '10');
+    const offer = s.node.addOffer('BTCB2', 'BTC', '1000', '0.00382', { minBid: '0.001' });
+    const ids: string[] = [];
+    for (let i = 0; i < n; i++) ids.push(s.node.addBid(offer, '0.01'));
+    await s.swap.pair(ONION, 'website-password');
+    await s.swap.refresh();
+    return { ...s, ids: ids.reverse() };
+  }
+  const shownIds = (s: { swap: SwapController }) => s.swap.state.bids.slice(0, s.swap.state.activityShown).map((b) => b.id);
+
+  it('shows the ten newest swaps, and ten more each time more are asked for', async () => {
+    const s = await withBids(25);
+    expect(SWAP_ACTIVITY_PAGE).toBe(10);
+    expect(shownIds(s)).toEqual(s.ids.slice(0, 10));
+    expect(s.swap.moreActivity).toBe(true);
+    await s.swap.showMoreActivity();
+    expect(shownIds(s)).toEqual(s.ids.slice(0, 20));
+    expect(s.swap.moreActivity).toBe(true);
+    await s.swap.showMoreActivity();
+    expect(shownIds(s)).toEqual(s.ids);
+    expect(s.swap.moreActivity).toBe(false);
+  });
+
+  it('has nothing more to load when there are ten swaps or fewer', async () => {
+    const s = await withBids(10);
+    expect(shownIds(s)).toHaveLength(10);
+    expect(s.swap.moreActivity).toBe(false);
+    expect((await withBids(0)).swap.moreActivity).toBe(false);
+  });
+
+  it('reads further back from the node only when the swaps in hand run out', async () => {
+    const s = await withBids(75);
+    const reads = () => s.world.sent.filter((x) => x.req.url.endsWith('/json/sentbids') && !/"limit":1[,}]/.test(x.req.body)).length;
+    const before = reads();
+    for (let i = 0; i < 4; i++) await s.swap.showMoreActivity();
+    // Fifty show, from the first reading
+    expect(shownIds(s)).toEqual(s.ids.slice(0, 50));
+    expect(reads()).toBe(before);
+    await s.swap.showMoreActivity();
+    expect(shownIds(s)).toEqual(s.ids.slice(0, 60));
+    expect(reads()).toBe(before + 1);
+    expect(s.swap.moreActivity).toBe(true);
+    await s.swap.showMoreActivity();
+    await s.swap.showMoreActivity();
+    expect(shownIds(s)).toEqual(s.ids);
+    expect(s.swap.moreActivity).toBe(false);
+  });
+
+  it('keeps showing as many after a new reading, and goes back to ten when the app locks', async () => {
+    const s = await withBids(25);
+    await s.swap.showMoreActivity();
+    await s.swap.refresh();
+    expect(shownIds(s)).toEqual(s.ids.slice(0, 20));
+    s.swap.forgetSession();
+    await s.swap.refresh();
+    expect(shownIds(s)).toEqual(s.ids.slice(0, 10));
+    expect(s.swap.moreActivity).toBe(true);
   });
 });
 
