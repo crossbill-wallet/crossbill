@@ -604,6 +604,46 @@ describe('Swap on DEX', () => {
     await s.close();
   });
 
+  it('passes reading the node’s own offers and their bids on with Swap spending off, and taking an offer off the book', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    bsx.fund('BTCB2', '3.25');
+    const offer = bsx.addOffer('BTCB2', 'BTC', '1', '0.00385', { own: true });
+    const client = swapClient(p);
+    expect((await client.myOffers()).map((o) => o.id)).toEqual([offer]);
+    expect(await client.receivedBids()).toHaveLength(0);
+    expect(await client.receivedBids({ offerId: offer })).toHaveLength(0);
+    expect((await client.strategies()).map((x) => x.label)).toContain('Accept All');
+    await client.revokeOffer(offer);
+    expect(bsx.offers[0].revoked).toBe(true);
+    await s.close();
+  });
+
+  it('refuses a new offer and the accepting of a bid while Swap spending is off, and lets them through once it is on', async () => {
+    const s = await start(tor());
+    const p = await signedIn(s);
+    bsx.fund('BTCB2', '3.25');
+    const client = swapClient(p);
+    const terms = { coinFrom: 22, coinTo: 2, amount: '1', rate: '0.00385', mode: 'one_time' as const, validHours: 1, strategyId: null };
+    const e = await client.postOffer(terms).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).message).toContain('Swap spending is turned off');
+    expect(bsxUncertain(e)).toBe(false);
+    expect(bsx.posted).toHaveLength(0);
+    expect(bsxSeen.some((x) => x.path === '/json/offers/new')).toBe(false);
+
+    s.store.updateSettings({ swapSpending: true });
+    const offer = await client.postOffer(terms);
+    const bid = bsx.addReceivedBid(offer, '1');
+    s.store.updateSettings({ swapSpending: false });
+    await expect(client.acceptBid(bid)).rejects.toThrow('Swap spending is turned off');
+    expect((await client.receivedBids())[0].state).toBe('Received');
+    s.store.updateSettings({ swapSpending: true });
+    await client.acceptBid(bid);
+    expect((await client.receivedBids())[0].state).toBe('Accepted');
+    await s.close();
+  });
+
   it('refuses bids and withdrawals while Swap spending is off, in a way the app reads as nothing sent', async () => {
     const s = await start(tor());
     const p = await signedIn(s);
@@ -648,7 +688,26 @@ describe('Swap on DEX', () => {
     const s = await start(tor());
     const p = await signedIn(s);
     s.store.updateSettings({ swapSpending: true });
-    for (const path of ['/json/getcoinseed', '/json/wallets/BTC/createutxo', '/json/wallets/BTC/reseed', '/json/wallets/BTC/nextdepositaddr/x', '/json/wallets/BTC/newstealthaddress', '/json/revokeoffer/' + 'ab'.repeat(28), '/json/offers/new', '/settings', '/json/../settings', '/shutdown/abc', '/json/wallets/btc', '/json/identities/x']) {
+    const refused = [
+      '/json/getcoinseed',
+      '/json/wallets/BTC/createutxo',
+      '/json/wallets/BTC/reseed',
+      '/json/wallets/BTC/nextdepositaddr/x',
+      '/json/wallets/BTC/newstealthaddress',
+      // A second way to post an offer that BasicSwap answers, and the way to change one of its rules for accepting bids
+      '/json/sentoffers/new',
+      '/json/sentoffers/' + 'ab'.repeat(28),
+      '/json/offers/new/x',
+      '/json/automationstrategies/1',
+      '/json/revokeoffer/short',
+      '/json/revokeoffer/' + 'ab'.repeat(28) + '/x',
+      '/settings',
+      '/json/../settings',
+      '/shutdown/abc',
+      '/json/wallets/btc',
+      '/json/identities/x',
+    ];
+    for (const path of refused) {
       const res = await p.relay({ kind: 'swap', url: `http://${BSX_ONION}${path}`, body: '{}' });
       expect(res.status).toBe(403);
     }

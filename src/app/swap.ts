@@ -1,7 +1,8 @@
 // Swap on DEX: the person's own BasicSwap (src/core/basicswap.ts), opened from the Market tab. Crossbill pairs
 // with it by its address and website password, keeps the password in the Keychain (the server's vault on StartOS),
-// and from then on asks the node for its order book, its bids and its wallets. The node holds the keys and runs
-// the swaps; nothing here does.
+// and from then on asks the node for its order book, its bids and its wallets, and for the offers it has put on
+// the book itself with the bids other people placed on them. The node holds the keys and runs the swaps; nothing
+// here does.
 //
 // BasicSwap has one password and no narrower key, so this password can do all that BasicSwap's own page can.
 // It is read from the Keychain only to sign in, and it is forgotten in memory whenever the app locks.
@@ -15,8 +16,13 @@
 import {
   BsxClient,
   BsxError,
+  bsxAcceptAll,
   bsxAmount,
+  bsxBidWaits,
   bsxMoreThan,
+  bsxOfferStatus,
+  bsxTimes,
+  bsxTrim,
   bsxUncertain,
   isOnionAddress,
   parseBsxAddress,
@@ -26,6 +32,7 @@ import {
   type BsxHttpRequest,
   type BsxHttpResponse,
   type BsxOffer,
+  type BsxOfferMode,
   type BsxPlaced,
   type BsxPlan,
   type BsxTimelineEntry,
@@ -52,6 +59,11 @@ export const SWAP_BTC = 2;
 export const SWAP_ACTIVITY_PAGE = 10;
 /** The fewest swaps asked of the node at a time, so a few taps of "Load more" need no second reading. */
 const BIDS_AT_LEAST = 50;
+/** How many of the node's own offers are read: the newest, whether they are up or over. */
+const OFFERS_AT_MOST = 50;
+
+/** How long a new offer can stay on the order book, in hours. The first is what BasicSwap's own page starts on. */
+export const SWAP_OFFER_HOURS: readonly number[] = [1, 6, 12, 24, 48];
 
 /** XBT leads every list of coins here, then the rest in the node's own order. */
 function xbtFirst<T extends { id: number }>(list: T[]): T[] {
@@ -65,7 +77,7 @@ export interface SwapLink {
   pairedAt: number;
 }
 
-export type SwapSection = 'buy' | 'activity' | 'wallets';
+export type SwapSection = 'buy' | 'offer' | 'activity' | 'wallets';
 
 /** A screen of Swap on DEX. The first is always home; the rest are opened from it and closed back to it. */
 export type SwapPlace =
@@ -76,13 +88,47 @@ export type SwapPlace =
   | { screen: 'wallet'; ticker: string }
   | { screen: 'plan' }
   | { screen: 'withdraw'; ticker: string }
+  | { screen: 'terms' }
+  | { screen: 'myoffers' }
+  | { screen: 'myoffer'; id: string }
   | { screen: 'confirm'; what: SwapSpend };
 
 /** Something that moves coins, as the person set it up and is about to confirm. */
 export type SwapSpend =
   | { kind: 'bid'; offerId: string; amount: string }
   | { kind: 'plan' }
-  | { kind: 'withdraw'; ticker: string; address: string; amount: string; feeFromAmount: boolean; all: boolean };
+  | { kind: 'withdraw'; ticker: string; address: string; amount: string; feeFromAmount: boolean; all: boolean }
+  | { kind: 'offer'; terms: SwapOfferTerms };
+
+/** The two coins of an offer: what BasicSwap's wallet sends, and what it gets. By the node's numbers for them. */
+export interface SwapOfferPair {
+  send: number;
+  get: number;
+}
+
+/** An offer as the person set it up, before it is posted. Amounts are as typed. */
+export interface SwapOfferTerms extends SwapOfferPair {
+  /** How much one swap sends */
+  amount: string;
+  /** The coin to get, for one of the coin to send */
+  rate: string;
+  /** The least a bid can ask for. Empty leaves it to BasicSwap. */
+  minBid: string;
+  mode: BsxOfferMode;
+  /** Fixed total: all that may be sold across its swaps */
+  total: string;
+  /** Standing: what the wallet keeps whatever is bid. Empty for nothing. */
+  reserve: string;
+  /** How long it stays up: one of SWAP_OFFER_HOURS */
+  hours: number;
+  /** BasicSwap accepts matching bids by itself. Otherwise each one waits for the person. */
+  auto: boolean;
+}
+
+/** A swap in Activity: a bid of this node's own, or one someone else placed on one of its offers. */
+export interface SwapBid extends BsxBid {
+  received: boolean;
+}
 
 /** A Smart Buy plan and what it was asked for. */
 export interface SwapPlanned {
@@ -95,11 +141,11 @@ export interface SwapPlanned {
 }
 
 /**
- * A bid or a withdrawal whose answer never came. BasicSwap takes no request id, so it can't be asked about or sent
- * again safely by the app: the person looks, and decides.
+ * Something sent whose answer never came: a bid, a withdrawal, an offer, the acceptance of a bid. BasicSwap takes
+ * no request id, so it can't be asked about or sent again safely by the app: the person looks, and decides.
  */
 export interface SwapUnsure {
-  kind: 'bid' | 'plan' | 'withdraw';
+  kind: 'bid' | 'plan' | 'withdraw' | 'offer' | 'accept';
   /** In words: "a bid for 0.25 XBT" */
   what: string;
   /** unix ms */
@@ -124,8 +170,14 @@ export interface SwapState {
   pair: SwapPair;
   /** The order book for `pair`, cheapest first */
   offers: BsxOffer[];
-  /** The node's own bids and swaps, newest first */
-  bids: BsxBid[];
+  /** The node's swaps, newest first: its own bids, and the bids other people placed on its offers */
+  bids: SwapBid[];
+  /** The node's own offers, newest first, whether they are up or over */
+  myOffers: BsxOffer[];
+  /** The two coins of the offer being set up */
+  offerPair: SwapOfferPair;
+  /** Other people's offers for those two coins, cheapest first, when they aren't the pair Buy is on */
+  offerBook: BsxOffer[];
   /** How many of them Activity shows: ten, and ten more for each "Load more" */
   activityShown: number;
   /** Whether the node's wallets are open. Null until the node has said. */
@@ -147,7 +199,7 @@ export interface SwapState {
   leaving: string | null;
   /** The Smart Buy plan on the table, if any */
   planned: SwapPlanned | null;
-  /** A bid or withdrawal with no answer yet, to be checked by eye */
+  /** Something sent that has no answer yet, to be checked by eye */
   unsure: SwapUnsure | null;
   /** What just happened, said once on the first screen */
   notice: string | null;
@@ -195,6 +247,11 @@ export function swapError(e: unknown): string {
 
 const HOME: SwapPlace = { screen: 'home' };
 
+/** How many digits an amount has after its point. */
+function places(amount: string): number {
+  return amount.includes('.') ? amount.length - amount.indexOf('.') - 1 : 0;
+}
+
 function emptyState(): SwapState {
   return {
     link: null,
@@ -204,6 +261,9 @@ function emptyState(): SwapState {
     pair: { receive: SWAP_XBT, pay: SWAP_BTC },
     offers: [],
     bids: [],
+    myOffers: [],
+    offerPair: { send: SWAP_XBT, get: SWAP_BTC },
+    offerBook: [],
     activityShown: SWAP_ACTIVITY_PAGE,
     walletsOpen: null,
     spendingOff: false,
@@ -227,10 +287,14 @@ export class SwapController {
   private refreshing: Promise<void> | null = null;
   /** What the person typed and hasn't sent, by field. Memory only. */
   private drafts = new Map<string, string>();
-  /** A bid or withdrawal is being approved or sent: no second one starts meanwhile */
+  /** Something that moves coins is being approved or sent: no second one starts meanwhile */
   private sending = false;
-  /** How many swaps the last reading asked the node for. Fewer came back: the node has no more. */
-  private bidsAsked = 0;
+  /** The node may hold swaps older than the ones in hand: the last reading came back as long as it was asked for */
+  private bidsMore = false;
+  /** The last reading holds every bid placed on this node's offers, so an offer with none in hand has none */
+  private receivedAll = false;
+  /** Bids read for one offer's own screen, by id, for the ones too old to be among the swaps in hand */
+  private seenBids = new Map<string, SwapBid>();
 
   constructor(host: SwapHost) {
     this.host = host;
@@ -332,6 +396,7 @@ export class SwapController {
     await this.host.removeJson(SWAP_UNSURE_FILE).catch(() => undefined);
     this.client = null;
     this.drafts.clear();
+    this.seenBids.clear();
     this.set(emptyState());
   }
 
@@ -343,6 +408,7 @@ export class SwapController {
     this.client?.signOut();
     this.client = null;
     this.drafts.clear();
+    this.seenBids.clear();
     this.state = { ...this.state, places: [HOME], section: 'buy', leaving: null, planned: null, notice: null, activityShown: SWAP_ACTIVITY_PAGE };
   }
 
@@ -371,7 +437,10 @@ export class SwapController {
     if (off !== this.state.spendingOff) this.set({ spendingOff: off });
   }
 
-  /** Reads the balances, prices, bids and the order book for the pair. Calls that overlap share one reading. */
+  /**
+   * Reads the balances, prices, swaps, the node's own offers and the order book for the pair. Calls that overlap
+   * share one reading.
+   */
   refresh(): Promise<void> {
     if (!this.paired) return Promise.resolve();
     if (this.refreshing) return this.refreshing;
@@ -397,19 +466,61 @@ export class SwapController {
         return;
       }
       const { receive, pay } = this.state.pair;
-      const asked = this.bidsWanted();
-      const [bids, offers, prices] = await Promise.all([
-        client.myBids({ limit: asked }),
+      const { send, get } = this.state.offerPair;
+      // The book a new offer competes with is read only while the person is setting one up, and only when it
+      // isn't the book Buy reads anyway
+      const other = this.state.section === 'offer' && !(send === receive && get === pay);
+      const [bids, myOffers, offers, offerBook, prices] = await Promise.all([
+        this.readBids(client),
+        client.myOffers({ limit: OFFERS_AT_MOST }),
         client.offers({ coinFrom: receive, coinTo: pay }),
+        other ? client.offers({ coinFrom: send, coinTo: get }) : null,
         client.prices(coins.filter((c) => c.active).map((c) => c.ticker)).catch(() => this.state.prices),
       ]);
-      // The pair may have changed while the book was being read: keep the book only if it is still the one asked for
+      // A pair may have changed while its book was being read: keep a book only if it is still the one asked for
       const same = this.state.pair.receive === receive && this.state.pair.pay === pay;
-      this.bidsAsked = asked;
-      this.set({ bids, prices, ...(same ? { offers } : {}), walletsOpen: true, loading: false, error: null, needsPairing: null, updatedAt: this.host.now() });
+      const sameOffer = this.state.offerPair.send === send && this.state.offerPair.get === get;
+      this.set({
+        bids,
+        myOffers,
+        prices,
+        ...(same ? { offers } : {}),
+        ...(offerBook && sameOffer ? { offerBook } : {}),
+        walletsOpen: true,
+        loading: false,
+        error: null,
+        needsPairing: null,
+        updatedAt: this.host.now(),
+      });
     } catch (e) {
       this.failed(e);
     }
+  }
+
+  /**
+   * The node's swaps, newest first: its own bids and the bids on its offers, which it lists apart. The newest N
+   * of each, put together and cut to N, are the newest N of both.
+   */
+  private async readBids(client: BsxClient): Promise<SwapBid[]> {
+    const asked = this.bidsWanted();
+    const [sent, received] = await Promise.all([client.myBids({ limit: asked }), client.receivedBids({ limit: asked })]);
+    const seen = new Set<string>();
+    const all: SwapBid[] = [];
+    for (const [list, theirs] of [
+      [sent, false],
+      [received, true],
+    ] as const) {
+      for (const b of list) {
+        if (seen.has(b.id)) continue;
+        seen.add(b.id);
+        all.push({ ...b, received: theirs });
+      }
+    }
+    all.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    this.bidsMore = sent.length >= asked || received.length >= asked;
+    this.receivedAll = received.length < asked;
+    // Past the newest N, a list that was cut short would leave gaps among the other's older swaps
+    return this.bidsMore ? all.slice(0, asked) : all;
   }
 
   /** One more than Activity shows, so it knows whether "Load more" has anything to load. */
@@ -427,15 +538,28 @@ export class SwapController {
     const shown = this.state.activityShown + SWAP_ACTIVITY_PAGE;
     this.set({ activityShown: shown });
     // The node sent everything it had last time, or enough is in hand to show these and tell what follows
-    if (this.state.bids.length < this.bidsAsked || this.state.bids.length > shown) return;
+    if (!this.bidsMore || this.state.bids.length > shown) return;
     try {
-      const asked = this.bidsWanted();
-      const bids = await (await this.linked()).myBids({ limit: asked });
-      this.bidsAsked = asked;
-      this.set({ bids });
+      this.set({ bids: await this.readBids(await this.linked()) });
     } catch (e) {
       this.failed(e);
     }
+  }
+
+  /** One swap: from the ones in hand, or one read earlier for its offer's own screen. */
+  bid(id: string): SwapBid | null {
+    return this.state.bids.find((b) => b.id === id) ?? this.seenBids.get(id) ?? null;
+  }
+
+  /** The bids on this node's offers that nobody has accepted yet and that still have time: they wait for the person. */
+  get waiting(): SwapBid[] {
+    const now = this.host.now() / 1000;
+    return this.state.bids.filter((b) => b.received && bsxBidWaits(b, now));
+  }
+
+  /** Whether one bid waits for the person. */
+  waits(b: SwapBid): boolean {
+    return b.received && bsxBidWaits(b, this.host.now() / 1000);
   }
 
   /** The wallets with coins on their way in: seen by the node, not confirmed yet. */
@@ -456,6 +580,198 @@ export class SwapController {
     } catch (e) {
       this.failed(e);
     }
+  }
+
+  // ------------------------------------------------------------------------------- the node's own offers
+
+  /** Chooses the two coins of the offer being set up, and reads what it would compete with. */
+  async setOfferPair(pair: SwapOfferPair): Promise<void> {
+    if (pair.send === pair.get) return;
+    if (pair.send === this.state.offerPair.send && pair.get === this.state.offerPair.get) return;
+    this.set({ offerPair: pair, offerBook: [] });
+    await this.readOfferBook();
+  }
+
+  /** Reads other people's offers for the offer's two coins, unless Buy's own book is that already. */
+  private async readOfferBook(): Promise<void> {
+    const { send, get } = this.state.offerPair;
+    if (send === this.state.pair.receive && get === this.state.pair.pay) return;
+    if (!this.paired || this.state.walletsOpen === false) return;
+    try {
+      const offerBook = await (await this.linked()).offers({ coinFrom: send, coinTo: get });
+      if (this.state.offerPair.send === send && this.state.offerPair.get === get) this.set({ offerBook, error: null });
+    } catch (e) {
+      this.failed(e);
+    }
+  }
+
+  /** How many of this node's offers are on the order book now. */
+  get offersUp(): number {
+    return this.state.myOffers.filter((o) => bsxOfferStatus(o) === 'up').length;
+  }
+
+  /** What a new offer competes with: other people's offers of the same coin for the same coin, cheapest first. */
+  get competing(): BsxOffer[] {
+    const { send, get } = this.state.offerPair;
+    return send === this.state.pair.receive && get === this.state.pair.pay ? this.state.offers : this.state.offerBook;
+  }
+
+  /**
+   * A rate to start from: what the node's own price sources make one coin to send worth in the coin to get. A
+   * suggestion to look at and change, so it is worked out to six figures and no finer. Null without both prices.
+   */
+  marketRate(): string | null {
+    const send = this.coin(this.state.offerPair.send);
+    const get = this.coin(this.state.offerPair.get);
+    if (!send || !get) return null;
+    const a = Number(this.state.prices[send.ticker]);
+    const b = Number(this.state.prices[get.ticker]);
+    if (!(a > 0) || !(b > 0)) return null;
+    const rate = Number((a / b).toPrecision(6)).toFixed(Math.min(get.decimals, 8));
+    return bsxAmount(rate) ? bsxTrim(rate) : null;
+  }
+
+  /** The offer being set up, from what the person has typed and chosen so far. Unset choices are BasicSwap's own. */
+  get offerDraft(): SwapOfferTerms {
+    const mode = this.draft('offer.mode');
+    const hours = Number(this.draft('offer.hours'));
+    return {
+      ...this.state.offerPair,
+      amount: this.draft('offer.amount'),
+      rate: this.draft('offer.rate'),
+      minBid: this.draft('offer.min'),
+      mode: mode === 'fixed_total' || mode === 'standing' ? mode : 'one_time',
+      total: this.draft('offer.total'),
+      reserve: this.draft('offer.reserve'),
+      hours: SWAP_OFFER_HOURS.includes(hours) ? hours : SWAP_OFFER_HOURS[0],
+      auto: this.draft('offer.bids') !== 'each',
+    };
+  }
+
+  /** What an offer brings in when all of one swap's amount is taken: amount times rate, as the node works it out. */
+  offerGets(t: Pick<SwapOfferTerms, 'get' | 'amount' | 'rate'>): string | null {
+    const get = this.coin(t.get);
+    return get ? bsxTimes(t.amount, t.rate, get.decimals) : null;
+  }
+
+  /**
+   * Why the first step of an offer can't go on: its two coins, how much, and the rate. Null when it can. Nothing
+   * is asked of the person or the node to tell.
+   */
+  offerTradeProblem(t: Pick<SwapOfferTerms, 'send' | 'get' | 'amount' | 'rate'>): string | null {
+    const send = this.coin(t.send);
+    const get = this.coin(t.get);
+    if (!send || !get || t.send === t.get) return 'Choose two different coins.';
+    const amount = bsxAmount(t.amount);
+    if (!amount) return 'Enter how much to send.';
+    if (places(amount) > send.decimals) return `${send.shown} has ${send.decimals} decimal places at most.`;
+    const held = this.state.balances.find((b) => b.id === t.send);
+    if (held && held.haveData && bsxMoreThan(amount, held.balance)) return `This wallet holds ${bsxTrim(held.balance)}.`;
+    const rate = bsxAmount(t.rate);
+    if (!rate) return 'Enter a rate.';
+    if (places(rate) > get.decimals) return `${get.shown} has ${get.decimals} decimal places at most.`;
+    if (!bsxAmount(this.offerGets(t) ?? '')) return 'At that rate the offer brings in nothing.';
+    return null;
+  }
+
+  /** Why these terms can't be posted, or null when they can: the first step's reasons, then the second's. */
+  offerProblem(t: SwapOfferTerms): string | null {
+    const trade = this.offerTradeProblem(t);
+    if (trade) return trade;
+    const amount = bsxAmount(t.amount)!;
+    if (t.minBid.trim()) {
+      const least = bsxAmount(t.minBid);
+      if (!least) return 'The smallest bid isn’t an amount.';
+      if (bsxMoreThan(least, amount)) return 'The smallest bid can’t be more than the offer sends.';
+    }
+    if (t.mode === 'fixed_total') {
+      const total = bsxAmount(t.total);
+      if (!total) return 'Enter the total to sell.';
+      if (bsxMoreThan(amount, total)) return 'The total to sell can’t be less than one swap sends.';
+    }
+    if (t.mode === 'standing' && t.reserve.trim() && !bsxAmount(t.reserve)) return 'The wallet reserve isn’t an amount.';
+    if (!SWAP_OFFER_HOURS.includes(t.hours)) return 'Choose how long the offer stays up.';
+    return null;
+  }
+
+  /**
+   * Puts an offer on the order book. Nothing moves until a bid on it is accepted, but with bids accepted by the
+   * node itself that can be at once, so it asks for the same approval as a bid, and is sent once like one.
+   */
+  async postOffer(t: SwapOfferTerms & { code?: string }): Promise<SwapOutcome<string>> {
+    const problem = this.offerProblem(t);
+    if (problem) throw new Error(problem);
+    const send = this.coin(t.send)!;
+    const get = this.coin(t.get)!;
+    const amount = bsxAmount(t.amount)!;
+    // The rule is looked up before anything is approved, so a node without it says so first
+    let strategyId: number | null = null;
+    if (t.auto) {
+      const rule = bsxAcceptAll(await (await this.linked()).strategies());
+      if (!rule) throw new Error('Your BasicSwap has no “Accept All” rule to accept bids with. Choose “I accept each one” instead.');
+      strategyId = rule.id;
+    }
+    const out = await this.spend('offer', `an offer of ${amount} ${send.shown} for ${get.shown}`, `Offer ${amount} ${send.shown} for ${get.shown}`, t.code, (c) =>
+      c.postOffer({
+        coinFrom: t.send,
+        coinTo: t.get,
+        amount,
+        rate: bsxAmount(t.rate)!,
+        minBid: bsxAmount(t.minBid) ?? undefined,
+        mode: t.mode,
+        total: t.mode === 'fixed_total' ? bsxAmount(t.total)! : undefined,
+        reserve: t.mode === 'standing' ? (bsxAmount(t.reserve) ?? undefined) : undefined,
+        validHours: t.hours,
+        strategyId,
+      }),
+    );
+    for (const f of ['amount', 'rate', 'min', 'mode', 'total', 'reserve', 'hours', 'bids']) this.drafts.delete(`offer.${f}`);
+    return out;
+  }
+
+  /** One of this node's own offers: from the ones in hand, or fresh from the node. Null when the node has none such. */
+  async myOffer(id: string): Promise<BsxOffer | null> {
+    return this.state.myOffers.find((o) => o.id === id) ?? (await this.linked()).offer(id);
+  }
+
+  /** Every bid placed on one of this node's offers, newest first. */
+  async offerBids(offerId: string): Promise<SwapBid[]> {
+    const bids = (await (await this.linked()).receivedBids({ offerId })).map((b) => ({ ...b, received: true }));
+    for (const b of bids) this.seenBids.set(b.id, b);
+    return bids;
+  }
+
+  /**
+   * How many bids one of this node's offers has among the swaps in hand, and how many of them wait. `all` says
+   * the count is every bid there is, so "no bids" can be said of an offer with none.
+   */
+  bidsOn(offerId: string): { count: number; waiting: number; all: boolean } {
+    const on = this.state.bids.filter((b) => b.received && b.offerId === offerId);
+    return { count: on.length, waiting: on.filter((b) => this.waits(b)).length, all: this.receivedAll };
+  }
+
+  /**
+   * Takes one of this node's offers off the order book. It moves no coins and only narrows what can happen, so it
+   * asks for no approval. Swaps the offer already started carry on.
+   */
+  async revokeOffer(offerId: string): Promise<void> {
+    if (!this.paired) throw new Error('Crossbill isn’t paired with a BasicSwap.');
+    await (await this.linked()).revokeOffer(offerId);
+    this.set({ myOffers: this.state.myOffers.map((o) => (o.id === offerId ? { ...o, revoked: true } : o)) });
+    void this.refresh();
+  }
+
+  /**
+   * Says yes to a bid someone placed on one of this node's offers. The swap starts and the coins it sends are
+   * committed to it, so this is approved and sent once, like a bid of the node's own.
+   */
+  async acceptBid(p: { bidId: string; code?: string }): Promise<SwapOutcome<void>> {
+    const bid = this.bid(p.bidId);
+    if (!bid || !bid.received) throw new Error('That isn’t a bid on one of your offers. Look in Activity.');
+    if (!this.waits(bid)) throw new Error('That bid is no longer waiting. It was accepted already, or it ran out of time.');
+    const send = this.coin(bid.coinFrom)?.shown ?? bid.coinFrom;
+    const amount = bsxTrim(bid.amountFrom);
+    return this.spend('accept', `accepting a bid for ${amount} ${send}`, `Accept a bid for ${amount} ${send}`, p.code, (c) => c.acceptBid(p.bidId));
   }
 
   /** One offer, from the book already read or fresh from the node. Null when it is gone. */
@@ -523,7 +839,7 @@ export class SwapController {
    */
   private async spend<T>(kind: SwapUnsure['kind'], what: string, reason: string, code: string | undefined, run: (client: BsxClient) => Promise<T>): Promise<SwapOutcome<T>> {
     if (this.sending) throw new Error('Something else is being sent to your BasicSwap. Wait for it to finish.');
-    if (this.state.unsure) throw new Error('An earlier bid or withdrawal has no answer yet. Check on it first, then clear the note at the top of Swap on DEX.');
+    if (this.state.unsure) throw new Error('Something sent earlier has no answer yet. Check on it first, then clear the note at the top of Swap on DEX.');
     this.sending = true;
     try {
       await this.approve(reason, code);
@@ -551,7 +867,7 @@ export class SwapController {
     }
   }
 
-  /** The person has looked at Activity or the wallet and knows how the unanswered bid or withdrawal ended. */
+  /** The person has looked at Activity, the wallet or their offers and knows how what had no answer ended. */
   async clearUnsure(): Promise<void> {
     await this.host.removeJson(SWAP_UNSURE_FILE);
     this.set({ unsure: null });
@@ -658,7 +974,9 @@ export class SwapController {
   }
 
   setSection(section: SwapSection): void {
-    if (section !== this.state.section) this.set({ section });
+    if (section === this.state.section) return;
+    this.set({ section });
+    if (section === 'offer') void this.readOfferBook();
   }
 
   open(place: SwapPlace): void {
