@@ -2480,6 +2480,27 @@ svg.step-mark.failed path {
   border-radius: 9px;
 }
 
+/* The four sections fit one row: a little less room at the sides than three had */
+.segmented.swap-seg.four button {
+  padding: 8px 2px;
+}
+
+/* On Activity's name while a bid on one of the person's offers waits for them */
+.swap-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--ember);
+  vertical-align: 2px;
+}
+
+/* A few choices inside a form, under their label: an offer's terms */
+.segmented.swap-seg.in-form {
+  margin-bottom: 0;
+}
+
 /* The connection, and beside it what is on its way into BasicSwap's wallets */
 .band .swap-status {
   display: flex;
@@ -2651,6 +2672,13 @@ svg.step-mark.failed path {
   flex: none;
   margin-left: 0;
   padding: 4px 10px;
+}
+
+/* A bid that waits for the person to accept it: the one state on these screens that asks for something */
+.pill.wait {
+  border-color: var(--ember);
+  background: var(--ember-wash);
+  color: var(--ember);
 }
 
 /* BasicSwap's wallets, one tall row each */
@@ -2851,6 +2879,17 @@ svg.step-mark.failed path {
   flex: none;
   width: 88px;
   min-height: 56px;
+}
+
+/* A button beside a field whose words need more room than "Max": "Market rate" */
+.swap-with-max .btn.wide {
+  width: auto;
+  padding: 0 16px;
+}
+
+/* Words in an amount field's empty state ("Automatic", "None") read better in the text face */
+.swap-fields .input.mono::placeholder {
+  font-family: var(--sans);
 }
 
 /* What just happened, with one way to put it away */

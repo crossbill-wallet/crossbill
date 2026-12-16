@@ -1,10 +1,11 @@
 // Swap on DEX's controller (src/app/swap.ts) against a pretend BasicSwap (tools/bsx-mock): pairing and what it
-// keeps, where requests may go, reading, the node's lock, the duress session, the app locking, and the place and
-// typed values that are kept in memory while the person is away on another tab.
+// keeps, where requests may go, reading, the node's lock, the duress session, the app locking, the place and typed
+// values that are kept in memory while the person is away on another tab, and the node's own offers with the bids
+// other people place on them.
 
 import { describe, expect, it } from 'vitest';
-import { BSX_COOKIE, type BsxHttpRequest } from '../src/core/basicswap';
-import { SWAP_ACTIVITY_PAGE, SWAP_FILE, SWAP_PASSWORD_KEY, SWAP_PLAN_FRESH_MS, SWAP_UNSURE_FILE, SwapController, type SwapHost } from '../src/app/swap';
+import { BSX_COOKIE, bsxOfferStatus, type BsxHttpRequest } from '../src/core/basicswap';
+import { SWAP_ACTIVITY_PAGE, SWAP_FILE, SWAP_OFFER_HOURS, SWAP_PASSWORD_KEY, SWAP_PLAN_FRESH_MS, SWAP_UNSURE_FILE, SwapController, type SwapHost, type SwapOfferTerms } from '../src/app/swap';
 import { MockBasicSwap } from '../tools/bsx-mock/mock';
 
 const ONION = `https://${'a'.repeat(56)}.onion`;
@@ -732,5 +733,378 @@ describe('after a send', () => {
     expect(s.swap.state.notice).toBe('Bid placed.');
     s.swap.clearNotice();
     expect(s.swap.state.notice).toBeNull();
+  });
+});
+
+/** A reading that starts now. Every send starts one of its own, and that one is let finish first. */
+async function reread(swap: SwapController) {
+  await swap.refresh();
+  await swap.refresh();
+}
+
+/** A paired node with XBT to sell, some BTC, and nobody else's offers. */
+async function seller(o: Parameters<typeof setup>[0] = {}) {
+  const s = setup(o);
+  s.node.fund('BTCB2', '3.25');
+  s.node.fund('BTC', '0.015');
+  await s.swap.pair(ONION, 'website-password');
+  await s.swap.refresh();
+  return s;
+}
+
+/** One XBT for BTC, as the Offer tab starts out: filled once, up for an hour, bids accepted by the node. */
+const TERMS: SwapOfferTerms = { send: 22, get: 2, amount: '1', rate: '0.00385', minBid: '', mode: 'one_time', total: '', reserve: '', hours: 1, auto: true };
+/** The same, with each bid left for the person to accept. */
+const BY_HAND: SwapOfferTerms = { ...TERMS, auto: false };
+const offerCalls = (sent: { req: BsxHttpRequest }[]) => sent.filter((x) => x.req.url.endsWith('/json/offers/new'));
+const acceptCalls = (sent: { req: BsxHttpRequest }[]) => sent.filter((x) => /\/json\/bids\/[0-9a-f]{56}$/.test(x.req.url) && x.req.body.includes('accept'));
+
+describe('setting up an offer', () => {
+  it('starts on BasicSwap’s own choices: XBT for BTC, filled once, up for an hour, bids accepted by the node', async () => {
+    const { swap } = await seller();
+    expect(swap.offerDraft).toEqual({ ...TERMS, amount: '', rate: '' });
+    expect(SWAP_OFFER_HOURS).toEqual([1, 6, 12, 24, 48]);
+  });
+
+  it('builds the offer from what was typed and chosen, and keeps it while the person is away', async () => {
+    const { swap } = await seller();
+    await swap.setOfferPair({ send: 22, get: 6 });
+    swap.setDraft('offer.amount', '0.5');
+    swap.setDraft('offer.rate', '1.21');
+    swap.setDraft('offer.min', '0.1');
+    swap.setDraft('offer.mode', 'fixed_total');
+    swap.setDraft('offer.total', '2');
+    swap.setDraft('offer.hours', '12');
+    swap.setDraft('offer.bids', 'each');
+    swap.setSection('offer');
+    swap.open({ screen: 'terms' });
+    swap.askToLeave('home');
+    expect(swap.leave()).toBe('home');
+    expect(swap.place).toEqual({ screen: 'terms' });
+    expect(swap.offerDraft).toEqual({ send: 22, get: 6, amount: '0.5', rate: '1.21', minBid: '0.1', mode: 'fixed_total', total: '2', reserve: '', hours: 12, auto: false });
+    // A choice that isn't one of the offered ones falls back to the first
+    swap.setDraft('offer.hours', '7');
+    swap.setDraft('offer.mode', 'forever');
+    expect(swap.offerDraft).toMatchObject({ hours: 1, mode: 'one_time' });
+    swap.forgetSession();
+    expect(swap.offerDraft).toMatchObject({ amount: '', rate: '', auto: true });
+  });
+
+  it('works out what an offer brings in, and a rate to start from out of the node’s own prices', async () => {
+    const { swap } = await seller();
+    expect(swap.offerGets(TERMS)).toBe('0.00385');
+    expect(swap.offerGets({ get: 2, amount: '0.25', rate: '0.00382' })).toBe('0.000955');
+    expect(swap.offerGets({ get: 2, amount: '', rate: '0.00382' })).toBeNull();
+    // 184.2 dollars for an XBT, 48180 for a BTC
+    expect(swap.marketRate()).toBe('0.00382316');
+    await swap.setOfferPair({ send: 2, get: 22 });
+    expect(swap.marketRate()).toBe('261.564');
+    await swap.setOfferPair({ send: 22, get: 6 });
+    expect(swap.marketRate()).toBe('1.08035');
+  });
+
+  it('has no rate to suggest without both prices', async () => {
+    const s = setup();
+    s.node.prices = { BTC: '48180' };
+    await s.swap.pair(ONION, 'website-password');
+    await reread(s.swap);
+    expect(s.swap.marketRate()).toBeNull();
+  });
+
+  it('says what is wrong with terms that can’t be posted', async () => {
+    const { swap } = await seller();
+    const why = (t: Partial<SwapOfferTerms>) => swap.offerProblem({ ...TERMS, ...t });
+    expect(why({})).toBeNull();
+    expect(why({ amount: '3.25' })).toBeNull();
+    expect(why({ get: 22 })).toBe('Choose two different coins.');
+    expect(why({ amount: '' })).toBe('Enter how much to send.');
+    expect(why({ amount: '0.123456789' })).toBe('XBT has 8 decimal places at most.');
+    expect(why({ amount: '3.26' })).toBe('This wallet holds 3.25.');
+    expect(why({ rate: '' })).toBe('Enter a rate.');
+    expect(why({ rate: '0.000000001' })).toBe('BTC has 8 decimal places at most.');
+    expect(why({ amount: '0.1', rate: '0.00000001' })).toBe('At that rate the offer brings in nothing.');
+    expect(why({ minBid: 'lots' })).toBe('The smallest bid isn’t an amount.');
+    expect(why({ minBid: '1.5' })).toBe('The smallest bid can’t be more than the offer sends.');
+    expect(why({ minBid: '1' })).toBeNull();
+    expect(why({ mode: 'fixed_total' })).toBe('Enter the total to sell.');
+    expect(why({ mode: 'fixed_total', total: '0.5' })).toBe('The total to sell can’t be less than one swap sends.');
+    expect(why({ mode: 'fixed_total', total: '3' })).toBeNull();
+    expect(why({ mode: 'standing', reserve: 'some' })).toBe('The wallet reserve isn’t an amount.');
+    expect(why({ mode: 'standing' })).toBeNull();
+    expect(why({ hours: 7 })).toBe('Choose how long the offer stays up.');
+  });
+
+  it('reads the book an offer competes with: Buy’s own when the coins match, another when they don’t', async () => {
+    const s = setup();
+    s.node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    s.node.addOffer('BTCB2', 'XMR', '0.5', '1.19');
+    s.node.addOffer('BTCB2', 'XMR', '0.5', '1.17');
+    await s.swap.pair(ONION, 'website-password');
+    await reread(s.swap);
+    const otherBooks = () => s.world.sent.filter((x) => x.req.url.endsWith('/json/offers') && /"coin_to":6/.test(x.req.body)).length;
+    expect(s.swap.competing.map((o) => o.rate)).toEqual(['0.00382']);
+    expect(otherBooks()).toBe(0);
+    await s.swap.setOfferPair({ send: 22, get: 6 });
+    expect(s.swap.competing.map((o) => o.rate)).toEqual(['1.17', '1.19']);
+    expect(otherBooks()).toBe(1);
+    // Read again with everything else only while the person is on Offer
+    await s.swap.refresh();
+    expect(otherBooks()).toBe(1);
+    s.swap.setSection('offer');
+    await s.swap.refresh();
+    expect(otherBooks()).toBe(3);
+    // Their own offers are never what they compete with
+    s.node.fund('BTCB2', '3.25');
+    await reread(s.swap);
+    await s.swap.postOffer({ ...TERMS, get: 6, rate: '1.1' });
+    await reread(s.swap);
+    expect(s.swap.competing.map((o) => o.rate)).toEqual(['1.17', '1.19']);
+  });
+});
+
+describe('posting an offer', () => {
+  it('asks for approval, posts it with the node’s Accept All rule, and shows it among the node’s offers', async () => {
+    const s = await seller();
+    s.swap.setDraft('offer.amount', '1');
+    s.swap.setDraft('offer.rate', '0.00385');
+    const out = await s.swap.postOffer(s.swap.offerDraft);
+    expect(out.kind).toBe('done');
+    expect(s.world.asked).toEqual(['Offer 1 XBT for BTC']);
+    expect(s.node.posted).toHaveLength(1);
+    expect(s.node.posted[0]).toMatchObject({ coin_from: 22, coin_to: 2, amt_from: '1', rate: '0.00385', offer_mode: 'one_time', validhrs: 1, automation_strat_id: 1 });
+    expect('amt_bid_min' in s.node.posted[0]).toBe(false);
+    await reread(s.swap);
+    expect(s.swap.state.myOffers).toHaveLength(1);
+    expect(s.swap.state.myOffers[0]).toMatchObject({ amountFrom: '1', rate: '0.00385', autoAccept: true, mode: 'one_time' });
+    expect(s.swap.offersUp).toBe(1);
+    // It is not on the book the person buys from, and what was typed is gone
+    expect(s.swap.state.offers).toHaveLength(0);
+    expect(s.swap.offerDraft).toMatchObject({ amount: '', rate: '' });
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+  });
+
+  it('posts one whose bids wait for the person, with every term as set', async () => {
+    const s = await seller();
+    const out = await s.swap.postOffer({ ...BY_HAND, minBid: '0.25', mode: 'fixed_total', total: '3', hours: 48 });
+    expect(out.kind).toBe('done');
+    expect(s.node.posted[0]).toMatchObject({ amt_bid_min: '0.25', offer_mode: 'fixed_total', total_to_sell: '3', validhrs: 48, automation_strat_id: -1 });
+    // No rule is looked up for an offer that accepts nothing by itself
+    expect(s.world.sent.filter((x) => x.req.url.endsWith('/json/automationstrategies'))).toHaveLength(0);
+    await s.swap.postOffer({ ...BY_HAND, mode: 'standing', reserve: '0.5', amount: '0,5' });
+    expect(s.node.posted[1]).toMatchObject({ amt_from: '0.5', offer_mode: 'standing', min_wallet_reserve: '0.5' });
+    await reread(s.swap);
+    expect(s.swap.state.myOffers.map((o) => [o.mode, o.autoAccept])).toEqual([
+      ['standing', false],
+      ['fixed_total', false],
+    ]);
+  });
+
+  it('says so before any approval when the node has no Accept All rule', async () => {
+    const s = await seller();
+    s.node.strategies = [[2, 'Accept Known', 2]];
+    await expect(s.swap.postOffer(TERMS)).rejects.toThrow('has no “Accept All” rule');
+    expect(s.world.asked).toHaveLength(0);
+    expect(offerCalls(s.world.sent)).toHaveLength(0);
+    expect((await s.swap.postOffer(BY_HAND)).kind).toBe('done');
+  });
+
+  it('sends nothing for terms that can’t be posted, when the code is wrong, or when Face ID says no', async () => {
+    const s = await seller();
+    await expect(s.swap.postOffer({ ...TERMS, amount: '5' })).rejects.toThrow('This wallet holds 3.25.');
+    expect(s.world.asked).toHaveLength(0);
+    s.world.code = '123456';
+    await expect(s.swap.postOffer({ ...TERMS, code: '000000' })).rejects.toThrow('That code isn’t right.');
+    expect(s.world.asked).toHaveLength(0);
+    s.world.refusePresence = true;
+    await expect(s.swap.postOffer({ ...TERMS, code: '123456' })).rejects.toThrow('Cancelled');
+    expect(offerCalls(s.world.sent)).toHaveLength(0);
+    expect(s.node.posted).toHaveLength(0);
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+  });
+
+  it('passes on the node’s refusal and leaves no note behind', async () => {
+    const s = await seller();
+    // All of the wallet can't be offered: the network fee comes on top
+    await expect(s.swap.postOffer({ ...TERMS, amount: '3.25' })).rejects.toThrow('Insufficient funds: 3.25 Bitcoin Blake2b');
+    expect(s.swap.state.unsure).toBeNull();
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+    expect(s.swap.offerDraft.amount).toBe('');
+  });
+
+  it('keeps a note when the answer is lost, never posts it twice, and blocks the next send until it is cleared', async () => {
+    const s = await seller();
+    s.world.loseAnswerOf = /\/json\/offers\/new$/;
+    const out = await s.swap.postOffer(TERMS);
+    expect(out.kind).toBe('unsure');
+    expect(s.swap.state.unsure).toMatchObject({ kind: 'offer', what: 'an offer of 1 XBT for BTC' });
+    expect(s.world.files.get(SWAP_UNSURE_FILE)).toMatchObject({ kind: 'offer', what: 'an offer of 1 XBT for BTC' });
+    expect(offerCalls(s.world.sent)).toHaveLength(1);
+    // The offer did reach the node, and it is there to be found
+    await reread(s.swap);
+    expect(s.swap.state.myOffers).toHaveLength(1);
+    await expect(s.swap.postOffer(BY_HAND)).rejects.toThrow('has no answer yet');
+    expect(offerCalls(s.world.sent)).toHaveLength(1);
+    await s.swap.clearUnsure();
+    expect((await s.swap.postOffer(BY_HAND)).kind).toBe('done');
+  });
+
+  it('does nothing in a duress session', async () => {
+    const s = await seller();
+    s.world.decoy = true;
+    await expect(s.swap.postOffer(TERMS)).rejects.toThrow('isn’t paired');
+    await expect(s.swap.revokeOffer('ab'.repeat(28))).rejects.toThrow('isn’t paired');
+    await expect(s.swap.acceptBid({ bidId: 'ab'.repeat(28) })).rejects.toThrow('isn’t a bid on one of your offers');
+    expect(s.world.asked).toHaveLength(0);
+    expect(offerCalls(s.world.sent)).toHaveLength(0);
+  });
+});
+
+describe('the node’s own offers and the bids on them', () => {
+  /** A seller with one offer up whose bids wait for the person, one bid on it, and a bid of their own elsewhere. */
+  async function withBid() {
+    const s = await seller();
+    const theirs = s.node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const sent = s.node.addBid(theirs, '0.1');
+    await s.swap.postOffer(BY_HAND);
+    const offer = s.node.offers.find((o) => o.own)!.id;
+    const got = s.node.addReceivedBid(offer, '1');
+    s.world.asked.length = 0;
+    await reread(s.swap);
+    return { ...s, offer, got, sent };
+  }
+
+  it('puts the bids on its offers into Activity beside its own, newest first, and counts the ones that wait', async () => {
+    const s = await withBid();
+    expect(s.swap.state.bids.map((b) => [b.id, b.received])).toEqual([
+      [s.got, true],
+      [s.sent, false],
+    ]);
+    // A bid on the node's offer reads the offer's way round: what the node sends, then what it gets
+    expect(s.swap.state.bids[0]).toMatchObject({ offerId: s.offer, coinFrom: 'Bitcoin Blake2b', amountFrom: '1', coinTo: 'Bitcoin', amountTo: '0.00385', state: 'Received' });
+    expect(s.swap.waiting.map((b) => b.id)).toEqual([s.got]);
+    expect(s.swap.waits(s.swap.state.bids[0])).toBe(true);
+    expect(s.swap.waits(s.swap.state.bids[1])).toBe(false);
+    expect(s.swap.bidsOn(s.offer)).toEqual({ count: 1, waiting: 1, all: true });
+    expect(s.swap.bidsOn('ab'.repeat(28))).toEqual({ count: 0, waiting: 0, all: true });
+  });
+
+  it('stops counting a bid as waiting once its time is up', async () => {
+    const s = await withBid();
+    s.world.now += 11 * 60_000;
+    expect(s.swap.waiting).toHaveLength(0);
+    await expect(s.swap.acceptBid({ bidId: s.got })).rejects.toThrow('no longer waiting');
+    expect(s.world.asked).toHaveLength(0);
+    expect(acceptCalls(s.world.sent)).toHaveLength(0);
+  });
+
+  it('accepts a waiting bid after approval, once, and the offer reads as in a swap', async () => {
+    const s = await withBid();
+    const out = await s.swap.acceptBid({ bidId: s.got });
+    expect(out.kind).toBe('done');
+    expect(s.world.asked).toEqual(['Accept a bid for 1 XBT']);
+    expect(acceptCalls(s.world.sent)).toHaveLength(1);
+    await reread(s.swap);
+    expect(s.swap.state.bids[0]).toMatchObject({ id: s.got, state: 'Accepted' });
+    expect(s.swap.waiting).toHaveLength(0);
+    expect(bsxOfferStatus(s.swap.state.myOffers[0])).toBe('swapping');
+    expect(s.swap.offersUp).toBe(0);
+    expect(s.swap.state.balances.find((b) => b.shown === 'XBT')?.balance).toBe('2.25');
+    await expect(s.swap.acceptBid({ bidId: s.got })).rejects.toThrow('no longer waiting');
+    s.node.advance(s.got, 'Completed');
+    await reread(s.swap);
+    expect(bsxOfferStatus(s.swap.state.myOffers[0])).toBe('filled');
+  });
+
+  it('accepts nothing without approval, and nothing that isn’t a bid on one of the node’s offers', async () => {
+    const s = await withBid();
+    await expect(s.swap.acceptBid({ bidId: s.sent })).rejects.toThrow('isn’t a bid on one of your offers');
+    await expect(s.swap.acceptBid({ bidId: 'ab'.repeat(28) })).rejects.toThrow('isn’t a bid on one of your offers');
+    s.world.code = '123456';
+    await expect(s.swap.acceptBid({ bidId: s.got, code: '000000' })).rejects.toThrow('That code isn’t right.');
+    s.world.refusePresence = true;
+    await expect(s.swap.acceptBid({ bidId: s.got, code: '123456' })).rejects.toThrow('Cancelled');
+    expect(acceptCalls(s.world.sent)).toHaveLength(0);
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+  });
+
+  it('passes on the node’s refusal to accept, and leaves no note behind', async () => {
+    const s = await withBid();
+    s.node.fund('BTCB2', '0.5');
+    await expect(s.swap.acceptBid({ bidId: s.got })).rejects.toThrow('Insufficient funds: Bitcoin Blake2b');
+    expect(s.swap.state.unsure).toBeNull();
+    expect(s.world.files.has(SWAP_UNSURE_FILE)).toBe(false);
+  });
+
+  it('keeps a note when the accept’s answer is lost, and never sends it twice', async () => {
+    const s = await withBid();
+    s.world.loseAnswerOf = new RegExp(`/json/bids/${s.got}$`);
+    const out = await s.swap.acceptBid({ bidId: s.got });
+    expect(out.kind).toBe('unsure');
+    expect(s.swap.state.unsure).toMatchObject({ kind: 'accept', what: 'accepting a bid for 1 XBT' });
+    expect(acceptCalls(s.world.sent)).toHaveLength(1);
+    // The accept did reach the node, and the bid's state says so
+    await reread(s.swap);
+    expect(s.swap.state.bids[0].state).toBe('Accepted');
+    await expect(s.swap.postOffer(BY_HAND)).rejects.toThrow('has no answer yet');
+  });
+
+  it('takes an offer off the book without asking for approval, and shows it revoked at once', async () => {
+    const s = await withBid();
+    expect(s.swap.offersUp).toBe(1);
+    await s.swap.revokeOffer(s.offer);
+    expect(s.world.asked).toHaveLength(0);
+    expect(s.swap.state.myOffers[0].revoked).toBe(true);
+    expect(s.swap.offersUp).toBe(0);
+    expect(s.node.offers.find((o) => o.id === s.offer)?.revoked).toBe(true);
+    await reread(s.swap);
+    expect(bsxOfferStatus(s.swap.state.myOffers[0])).toBe('revoked');
+    await expect(s.swap.revokeOffer('ab'.repeat(28))).rejects.toThrow('Offer not found');
+  });
+
+  it('reads every bid on one offer for its own screen, and one offer by its id', async () => {
+    const s = await withBid();
+    const second = s.node.addReceivedBid(s.offer, '0.5');
+    const bids = await s.swap.offerBids(s.offer);
+    expect(bids.map((b) => [b.id, b.received])).toEqual([
+      [second, true],
+      [s.got, true],
+    ]);
+    // The second isn't among the swaps in hand until the next reading, and it can still be found and accepted
+    expect(s.swap.state.bids.some((b) => b.id === second)).toBe(false);
+    expect(s.swap.bid(second)?.amountFrom).toBe('0.5');
+    expect((await s.swap.acceptBid({ bidId: second })).kind).toBe('done');
+    expect((await s.swap.myOffer(s.offer))?.amountFrom).toBe('1');
+    expect(await s.swap.myOffer('ab'.repeat(28))).toBeNull();
+  });
+
+  it('pages its own bids and the bids on its offers together, newest first', async () => {
+    const s = await seller();
+    s.node.fund('BTC', '10');
+    const theirs = s.node.addOffer('BTCB2', 'BTC', '1000', '0.00382', { minBid: '0.001' });
+    await s.swap.postOffer({ ...BY_HAND, mode: 'standing', amount: '0.01' });
+    const mine = s.node.offers.find((o) => o.own)!.id;
+    const ids: string[] = [];
+    for (let i = 0; i < 40; i++) ids.push(i % 2 ? s.node.addReceivedBid(mine, '0.01') : s.node.addBid(theirs, '0.01'));
+    ids.reverse();
+    await reread(s.swap);
+    const shown = () => s.swap.state.bids.slice(0, s.swap.state.activityShown).map((b) => b.id);
+    expect(shown()).toEqual(ids.slice(0, 10));
+    expect(s.swap.state.bids.slice(0, 4).map((b) => b.received)).toEqual([true, false, true, false]);
+    for (let i = 0; i < 3; i++) await s.swap.showMoreActivity();
+    expect(shown()).toEqual(ids);
+    expect(s.swap.moreActivity).toBe(false);
+    expect(s.swap.bidsOn(mine)).toEqual({ count: 20, waiting: 20, all: true });
+  });
+
+  it('can’t say an offer has no bids when the node holds more bids than were read', async () => {
+    const s = await seller();
+    await s.swap.postOffer({ ...BY_HAND, mode: 'standing', amount: '0.01' });
+    await s.swap.postOffer({ ...BY_HAND, mode: 'standing', amount: '0.01' });
+    const [first, second] = s.node.offers.filter((o) => o.own).map((o) => o.id);
+    s.node.addReceivedBid(first, '0.01');
+    for (let i = 0; i < 60; i++) s.node.addReceivedBid(second, '0.01');
+    await reread(s.swap);
+    expect(s.swap.bidsOn(first)).toEqual({ count: 0, waiting: 0, all: false });
+    expect(s.swap.moreActivity).toBe(true);
   });
 });

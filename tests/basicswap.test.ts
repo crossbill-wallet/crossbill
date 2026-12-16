@@ -1,6 +1,7 @@
 // Swap on DEX's client (src/core/basicswap.ts) against a pretend BasicSwap (tools/bsx-mock): reading addresses and
 // amounts, signing in and signing in again when a session lapses, the order book, bids, Smart Buy, the wallets'
-// lock, withdrawals, and what the client says when an answer is lost after the node acted.
+// lock, withdrawals, offers of the node's own with the bids on them, and what the client says when an answer is
+// lost after the node acted.
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,11 +9,16 @@ import {
   BsxClient,
   BsxError,
   BsxUnreachable,
+  BSX_OFFER_LOCK_HOURS,
+  bsxAcceptAll,
   bsxAmount,
   bsxBidCompleted,
   bsxBidSettled,
+  bsxBidWaits,
   bsxMoreThan,
+  bsxOfferStatus,
   bsxShownTicker,
+  bsxTimes,
   bsxTrim,
   bsxUncertain,
   isBsxId,
@@ -22,6 +28,7 @@ import {
   parseTimeline,
   type BsxHttp,
   type BsxHttpRequest,
+  type BsxNewOffer,
 } from '../src/core/basicswap';
 import { MockBasicSwap } from '../tools/bsx-mock/mock';
 
@@ -561,5 +568,217 @@ describe('wallets and withdrawals', () => {
     const e = await client.withdraw({ ticker: 'BTC', address: 'bc1qexample', amount: '0.4' }).catch((x: unknown) => x);
     expect((e as BsxError).message).toBe('Insufficient funds');
     expect(bsxUncertain(e)).toBe(false);
+  });
+});
+
+/** Selling one XBT for BTC, once, for an hour, with every matching bid accepted. */
+const ONE_XBT: BsxNewOffer = { coinFrom: XBT, coinTo: BTC, amount: '1', rate: '0.00385', mode: 'one_time', validHours: 1, strategyId: 1 };
+const offerPosts = (sent: BsxHttpRequest[]) => sent.filter((r) => r.url.endsWith('/json/offers/new'));
+
+describe('offers of this node’s own', () => {
+  it('multiplies an amount by a rate exactly, cut the way the node cuts it', () => {
+    expect(bsxTimes('1', '0.00385', 8)).toBe('0.00385');
+    expect(bsxTimes('0.25', '0.00382', 8)).toBe('0.000955');
+    expect(bsxTimes('0.1', '0.00000001', 8)).toBe('0');
+    expect(bsxTimes('3', '0.33333333', 8)).toBe('0.99999999');
+    expect(bsxTimes('1.5', '1.21', 12)).toBe('1.815');
+    expect(bsxTimes('123456789.12345678', '0.12345678', 8)).toBe('15241577.65432099');
+    expect(bsxTimes('', '1', 8)).toBeNull();
+    expect(bsxTimes('1', 'x', 8)).toBeNull();
+  });
+
+  it('posts an offer with the terms BasicSwap’s own page sends, and finds it among its own', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTCB2', '3.25');
+    const id = await client.postOffer(ONE_XBT);
+    expect(isBsxId(id)).toBe(true);
+    expect(JSON.parse(offerPosts(wire.sent)[0].body)).toEqual({
+      coin_from: 22,
+      coin_to: 2,
+      amt_from: '1',
+      rate: '0.00385',
+      offer_mode: 'one_time',
+      validhrs: 1,
+      lockhrs: BSX_OFFER_LOCK_HOURS,
+      automation_strat_id: 1,
+    });
+    const mine = await client.myOffers();
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ id, coinFrom: 'Bitcoin Blake2b', coinTo: 'Bitcoin', amountFrom: '1', amountTo: '0.00385', rate: '0.00385', own: true, autoAccept: true, mode: 'one_time', fills: 0 });
+    expect(bsxOfferStatus(mine[0])).toBe('up');
+    // The order book is other people's offers
+    expect(await client.offers({ coinFrom: XBT, coinTo: BTC })).toHaveLength(0);
+    // Nothing moved: posting an offer commits no coins
+    expect((await client.balances()).find((b) => b.ticker === 'BTCB2')?.balance).toBe('3.25');
+  });
+
+  it('sends the smallest bid, the total and the reserve only when they are set', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTCB2', '3.25');
+    await client.postOffer({ ...ONE_XBT, minBid: '0.25', strategyId: null });
+    await client.postOffer({ ...ONE_XBT, mode: 'fixed_total', total: '3', validHours: 48 });
+    await client.postOffer({ ...ONE_XBT, mode: 'standing', reserve: '0.5' });
+    await client.postOffer({ ...ONE_XBT, mode: 'standing' });
+    const [a, b, c, d] = offerPosts(wire.sent).map((r) => JSON.parse(r.body) as Record<string, unknown>);
+    expect(a).toMatchObject({ amt_bid_min: '0.25', automation_strat_id: -1 });
+    expect('total_to_sell' in a).toBe(false);
+    expect(b).toMatchObject({ offer_mode: 'fixed_total', total_to_sell: '3', validhrs: 48 });
+    expect('amt_bid_min' in b).toBe(false);
+    expect(c).toMatchObject({ offer_mode: 'standing', min_wallet_reserve: '0.5' });
+    expect('min_wallet_reserve' in d).toBe(false);
+    const mine = await client.myOffers();
+    expect(mine.map((o) => o.mode)).toEqual(['standing', 'standing', 'fixed_total', 'one_time']);
+    expect(mine[2]).toMatchObject({ total: '3', remaining: '3', autoAccept: true });
+    expect(mine[3]).toMatchObject({ minBid: '0.25', autoAccept: false });
+    expect((await client.myOffers({ limit: 2 })).map((o) => o.mode)).toEqual(['standing', 'standing']);
+  });
+
+  it('reads the node’s rules for accepting bids, and finds the one its own page picks', async () => {
+    const { client, node } = setup();
+    const rules = await client.strategies();
+    expect(rules).toEqual([
+      { id: 1, label: 'Accept All' },
+      { id: 2, label: 'Accept Known' },
+    ]);
+    expect(bsxAcceptAll(rules)).toEqual({ id: 1, label: 'Accept All' });
+    node.strategies = [[7, 'Accept Known', 2]];
+    expect(bsxAcceptAll(await client.strategies())).toBeNull();
+  });
+
+  it('sends nothing for terms that can’t be right', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTCB2', '3.25');
+    await expect(client.postOffer({ ...ONE_XBT, coinTo: XBT })).rejects.toThrow('two different coins');
+    await expect(client.postOffer({ ...ONE_XBT, validHours: 0 })).rejects.toThrow('1 to 48 hours');
+    await expect(client.postOffer({ ...ONE_XBT, validHours: 49 })).rejects.toThrow('1 to 48 hours');
+    await expect(client.postOffer({ ...ONE_XBT, amount: '0' })).rejects.toThrow('Not an amount');
+    await expect(client.postOffer({ ...ONE_XBT, rate: 'cheap' })).rejects.toThrow('Not an amount');
+    await expect(client.postOffer({ ...ONE_XBT, mode: 'fixed_total' })).rejects.toThrow('Not an amount');
+    await expect(client.revokeOffer('xyz')).rejects.toThrow('Not an offer or bid id');
+    await expect(client.acceptBid('xyz')).rejects.toThrow('Not an offer or bid id');
+    expect(wire.sent.filter((r) => /offers\/new|revokeoffer|\/json\/bids/.test(r.url))).toHaveLength(0);
+  });
+
+  it('gives the node’s refusal of an offer as certain', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '1');
+    // The whole balance can't be offered: the network fee comes on top
+    const e = await client.postOffer(ONE_XBT).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxError);
+    expect((e as BsxError).message).toContain('Insufficient funds: 1 Bitcoin Blake2b');
+    expect(bsxUncertain(e)).toBe(false);
+    expect(await client.myOffers()).toHaveLength(0);
+  });
+
+  it('calls an offer uncertain when its answer was lost, sends it only once, and the offer is there to be found', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTCB2', '3.25');
+    await client.coins();
+    wire.loseAnswerOf = /^\/json\/offers\/new$/;
+    const e = await client.postOffer(ONE_XBT).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxUnreachable);
+    expect(bsxUncertain(e)).toBe(true);
+    expect(offerPosts(wire.sent)).toHaveLength(1);
+    expect(await client.myOffers()).toHaveLength(1);
+  });
+
+  it('lists the bids on its offers apart from its own bids, and accepts one', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '3.25');
+    node.fund('BTC', '0.015');
+    const theirs = node.addOffer('BTCB2', 'BTC', '0.25', '0.00382');
+    const sent = await client.placeBid(theirs, '0.1');
+    const mine = await client.postOffer({ ...ONE_XBT, strategyId: null });
+    const got = node.addReceivedBid(mine, '1');
+    expect((await client.myBids()).map((b) => b.id)).toEqual([sent]);
+    const bids = await client.receivedBids();
+    expect(bids).toHaveLength(1);
+    // The coins read the offer's way round: what this node sends, then what it gets
+    expect(bids[0]).toMatchObject({ id: got, offerId: mine, coinFrom: 'Bitcoin Blake2b', coinTo: 'Bitcoin', amountFrom: '1', amountTo: '0.00385', state: 'Received' });
+    expect(bsxBidWaits(bids[0], node.now)).toBe(true);
+    expect((await client.receivedBids({ offerId: mine })).map((b) => b.id)).toEqual([got]);
+    expect(await client.receivedBids({ offerId: theirs })).toHaveLength(1);
+
+    await client.acceptBid(got);
+    const after = (await client.receivedBids())[0];
+    expect(after.state).toBe('Accepted');
+    expect(bsxBidWaits(after, node.now)).toBe(false);
+    expect((await client.balances()).find((b) => b.ticker === 'BTCB2')?.balance).toBe('2.25');
+    // All of a one-time offer is in a swap: neither up nor filled yet
+    expect(bsxOfferStatus((await client.myOffers())[0])).toBe('swapping');
+    node.advance(got, 'Completed');
+    const done = (await client.myOffers())[0];
+    // The node took the sold offer off the book by itself, and it still reads as filled
+    expect(done).toMatchObject({ revoked: true, exhausted: true, fills: 1 });
+    expect(bsxOfferStatus(done)).toBe('filled');
+  });
+
+  it('accepts a matching bid by itself on an offer posted with that rule', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '3.25');
+    const mine = await client.postOffer(ONE_XBT);
+    node.addReceivedBid(mine, '1');
+    const bids = await client.receivedBids();
+    expect(bids[0].state).toBe('Accepted');
+    expect(bsxBidWaits(bids[0], node.now)).toBe(false);
+  });
+
+  it('knows which bids still wait for their maker', () => {
+    expect(bsxBidWaits({ state: 'Received', expireAt: 2000 }, 1000)).toBe(true);
+    expect(bsxBidWaits({ state: 'Auto accept failed', expireAt: 2000 }, 1000)).toBe(true);
+    expect(bsxBidWaits({ state: 'Received', expireAt: null }, 1000)).toBe(true);
+    expect(bsxBidWaits({ state: 'Received', expireAt: 1000 }, 1000)).toBe(false);
+    for (const state of ['Sent', 'Accepted', 'Auto accept delay', 'Completed', 'Expired', 'Script coin locked']) expect(bsxBidWaits({ state, expireAt: 2000 }, 1000)).toBe(false);
+  });
+
+  it('passes on the node’s refusal to accept a bid, as certain', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '3.25');
+    const mine = await client.postOffer({ ...ONE_XBT, strategyId: null });
+    const got = node.addReceivedBid(mine, '1');
+    node.now += 700;
+    const e = await client.acceptBid(got).catch((x: unknown) => x);
+    expect((e as BsxError).message).toBe('Bid expired');
+    expect(bsxUncertain(e)).toBe(false);
+    expect((await client.receivedBids())[0].state).toBe('Received');
+  });
+
+  it('calls an accept uncertain when its answer was lost, sends it only once, and the bid’s state tells', async () => {
+    const { client, node, wire } = setup();
+    node.fund('BTCB2', '3.25');
+    const mine = await client.postOffer({ ...ONE_XBT, strategyId: null });
+    const got = node.addReceivedBid(mine, '1');
+    wire.loseAnswerOf = new RegExp(`^/json/bids/${got}$`);
+    const e = await client.acceptBid(got).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BsxUnreachable);
+    expect(bsxUncertain(e)).toBe(true);
+    expect(wire.sent.filter((r) => r.url.endsWith(`/json/bids/${got}`))).toHaveLength(1);
+    expect((await client.receivedBids())[0].state).toBe('Accepted');
+  });
+
+  it('takes an offer off the book, and reads one that ran out of time as ended', async () => {
+    const { client, node } = setup();
+    node.fund('BTCB2', '3.25');
+    const first = await client.postOffer(ONE_XBT);
+    const second = await client.postOffer({ ...ONE_XBT, mode: 'standing' });
+    await client.revokeOffer(first);
+    node.now += 2 * 3600;
+    const mine = await client.myOffers();
+    expect(mine.map((o) => [o.id, bsxOfferStatus(o)])).toEqual([
+      [second, 'ended'],
+      [first, 'revoked'],
+    ]);
+    const e = await client.revokeOffer('ab'.repeat(28)).catch((x: unknown) => x);
+    expect((e as BsxError).message).toBe('Offer not found');
+  });
+
+  it('reads an offer the node keeps no count for as up, ended or revoked and nothing more', async () => {
+    const { client, node } = setup();
+    node.addOffer('BTCB2', 'BTC', '0.25', '0.00382', { own: true });
+    node.addOffer('BTCB2', 'BTC', '0.25', '0.00382', { own: true, expired: true });
+    node.addOffer('BTCB2', 'BTC', '0.25', '0.00382', { own: true, revoked: true });
+    const mine = await client.myOffers();
+    expect(mine.map((o) => o.mode)).toEqual([null, null, null]);
+    expect(mine.map(bsxOfferStatus)).toEqual(['revoked', 'ended', 'up']);
   });
 });

@@ -9,17 +9,23 @@
 //   POST /json/bids/plan                  Smart Buy: a plan across the book
 //   POST /json/bids/bulk                  Smart Buy: place a plan's bids
 //   POST /json/sentbids                   this node's own bids and swaps
-//   POST /json/bids/<id>                  one bid; with { abandon } it is given up
+//   POST /json/bids/<id>                  one bid; with { abandon } it is given up, with { accept } it is accepted
 //   POST /json/bids/<id>/states           its timeline
 //   GET  /json/walletbalances             every wallet's balance
 //   GET  /json/wallets/<ticker>           one wallet, with its deposit address
 //   POST /json/wallets/<ticker>/withdraw  { address, value, subfee } or { address, sweepall }
 //   POST /json/wallets/<ticker>/nextdepositaddr  a fresh deposit address for that wallet
+//   POST /json/offers/new                 an offer of this node's own, put on the order book
+//   POST /json/sentoffers                 this node's own offers
+//   POST /json/revokeoffer/<id>           takes one of them off the order book
+//   POST /json/bids                       the bids other people placed on them
+//   GET  /json/automationstrategies       the node's rules for accepting bids by itself
 //
 // The node has one password, the website password, and no narrower key: whoever holds it can do everything the
 // web page can. Signing in gives a session id, which goes back in a Cookie header. An offer's coin_from is the
-// coin its maker sells, so it is the coin a bidder receives, and coin_to is the coin the bidder pays. Amounts are
-// decimal strings from end to end and are never turned into floating point numbers here.
+// coin its maker sells, so it is the coin a bidder receives, and coin_to is the coin the bidder pays. A bid carries
+// its offer's two coins the same way round, whoever placed it. Amounts are decimal strings from end to end and are
+// never turned into floating point numbers here.
 //
 // The request shapes were read from BikeShed (https://github.com/nahuhh/bikeshed, MIT), an Android remote for
 // BasicSwap, and from BasicSwap's js_server.py. No code from either is copied.
@@ -148,6 +154,23 @@ export function bsxMoreThan(a: string, b: string): boolean {
   return x > y;
 }
 
+/**
+ * One amount times another, exactly, cut to `decimals` places the way the node cuts what an offer brings in:
+ * (amount x rate), rounded down. Null when either isn't an amount.
+ */
+export function bsxTimes(a: string, b: string, decimals: number): string | null {
+  const x = bsxAmount(a);
+  const y = bsxAmount(b);
+  if (!x || !y || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) return null;
+  const [xi, xf = ''] = x.split('.');
+  const [yi, yf = ''] = y.split('.');
+  const scale = xf.length + yf.length;
+  let p = BigInt(xi + xf) * BigInt(yi + yf);
+  p = scale > decimals ? p / 10n ** BigInt(scale - decimals) : p * 10n ** BigInt(decimals - scale);
+  const digits = p.toString().padStart(decimals + 1, '0');
+  return bsxTrim(decimals ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : digits);
+}
+
 /** The node's ticker for a coin, and the one people know it by: BTCB2 is XBT, USDC_ARC is USDC. */
 const SHOWN: Record<string, string> = { BTCB2: 'XBT', USDC_ARC: 'USDC', USDT0_STABLE: 'USDT0' };
 
@@ -214,7 +237,25 @@ export interface BsxOffer {
   own: boolean;
   /** Matching bids are accepted without the maker looking */
   autoAccept: boolean;
+  /** How often it can be filled, where the node keeps count: its own offers, on a recent BasicSwap */
+  mode: BsxOfferMode | null;
+  /** All it may sell is sold, or is in a swap right now */
+  exhausted: boolean;
+  /** How many swaps it has completed */
+  fills: number;
+  /** What is in swaps that are under way */
+  inSwaps: string;
+  /** All it may sell across its swaps, for an offer with a total */
+  total: string | null;
+  /** What is left of that total */
+  remaining: string | null;
 }
+
+/** How often an offer can be filled: once, until a total is sold, or again and again. */
+export type BsxOfferMode = 'one_time' | 'fixed_total' | 'standing';
+
+/** The node's words for each (strOfferTrackingMode in offer_tracking.py). "Legacy" keeps no count. */
+const OFFER_MODES: Record<string, BsxOfferMode> = { 'one-time': 'one_time', 'fixed total': 'fixed_total', standing: 'standing' };
 
 function parseOffer(raw: unknown): BsxOffer | null {
   const o = obj(raw);
@@ -234,7 +275,26 @@ function parseOffer(raw: unknown): BsxOffer | null {
     revoked: o.is_revoked === true,
     own: o.is_own_offer === true || o.is_own_offer === 1,
     autoAccept: (num(o.auto_accept_type) ?? 0) > 0,
+    mode: OFFER_MODES[str(o.tracking_mode_str).trim().toLowerCase()] ?? null,
+    exhausted: o.tracking_exhausted === true,
+    fills: num(o.tracking_fills_completed) ?? 0,
+    inSwaps: str(o.tracking_in_flight_amount) || '0',
+    total: bsxAmount(str(o.tracking_total_budget)) ? str(o.tracking_total_budget) : null,
+    remaining: o.tracking_remaining == null ? null : str(o.tracking_remaining) || null,
   };
+}
+
+/** Where one of this node's own offers stands. */
+export type BsxOfferStatus = 'up' | 'swapping' | 'filled' | 'ended' | 'revoked';
+
+/**
+ * The node takes an offer off the book by itself once all of it is sold, so "sold" is looked at before "revoked".
+ * An offer whose whole amount sits in a swap that hasn't finished is neither up nor filled yet.
+ */
+export function bsxOfferStatus(o: BsxOffer): BsxOfferStatus {
+  if (o.exhausted) return bsxAmount(o.inSwaps) != null ? 'swapping' : 'filled';
+  if (o.revoked) return 'revoked';
+  return o.expired ? 'ended' : 'up';
 }
 
 export function parseOffers(body: string): BsxOffer[] {
@@ -313,6 +373,40 @@ export function bsxBidSettled(state: string): boolean {
 /** Whether a bid ended with the swap done. */
 export function bsxBidCompleted(state: string): boolean {
   return state.trim().toLowerCase() === 'completed';
+}
+
+/**
+ * A bid someone placed on one of this node's offers that waits for its maker: nobody has accepted it, and the node
+ * will take the maker's word (canAcceptBidState in basicswap_util.py). "Auto accept failed" is one of these: the
+ * node tried by itself, couldn't, and the maker still can. A bid past its time is not: `expireAt` is unix seconds.
+ */
+export function bsxBidWaits(b: Pick<BsxBid, 'state' | 'expireAt'>, nowSeconds: number): boolean {
+  const state = b.state.trim().toLowerCase();
+  if (state !== 'received' && state !== 'auto accept failed') return false;
+  return b.expireAt == null || b.expireAt > nowSeconds;
+}
+
+/** One of the node's rules for accepting bids by itself: "Accept All", "Accept Known". */
+export interface BsxStrategy {
+  id: number;
+  label: string;
+}
+
+/** The node sends each rule as [id, label, kind]. */
+export function parseStrategies(body: string): BsxStrategy[] {
+  const out: BsxStrategy[] = [];
+  for (const raw of list(readJson(body))) {
+    const e = list(raw);
+    const id = num(e[0]);
+    const label = str(e[1]);
+    if (id != null && label) out.push({ id, label });
+  }
+  return out;
+}
+
+/** The rule BasicSwap's own page picks for a new offer: every matching bid is accepted. */
+export function bsxAcceptAll(strategies: BsxStrategy[]): BsxStrategy | null {
+  return strategies.find((x) => x.label.trim().toLowerCase() === 'accept all') ?? null;
 }
 
 export interface BsxTimelineEntry {
@@ -592,6 +686,35 @@ export interface BsxWithdrawal {
   all?: boolean;
 }
 
+/** An offer to put on the order book. */
+export interface BsxNewOffer {
+  /** The coin this node sends, by the node's number for it */
+  coinFrom: number;
+  /** The coin it gets */
+  coinTo: number;
+  /** How much of coinFrom one swap sends */
+  amount: string;
+  /** coinTo for one coinFrom */
+  rate: string;
+  /** The least a bid can ask for. Left out, the node uses the coin's own minimum. */
+  minBid?: string;
+  mode: BsxOfferMode;
+  /** fixed_total: all that may be sold across its swaps */
+  total?: string;
+  /** standing: what the wallet keeps whatever is bid */
+  reserve?: string;
+  /** How long it stays on the order book: 1 to 48 */
+  validHours: number;
+  /** The rule that accepts bids by itself (strategies()), or null for the maker to accept each one */
+  strategyId: number | null;
+}
+
+/**
+ * How long a swap's coins stay locked before a refund can be claimed, in hours. An offer has to say; this is what
+ * BasicSwap's own new-offer page fills in.
+ */
+export const BSX_OFFER_LOCK_HOURS = 24;
+
 /** The coins BasicSwap sends by "sweep all" instead of "take the fee from the amount". */
 const SWEEPERS: ReadonlySet<string> = new Set(['XMR', 'WOW']);
 
@@ -734,6 +857,33 @@ export class BsxClient {
     return parseBids(await this.call('POST', '/json/sentbids', { body }));
   }
 
+  /** This node's own offers, newest first: the ones on the book and the ones that are over. */
+  async myOffers(o: { limit?: number } = {}): Promise<BsxOffer[]> {
+    const body: Record<string, unknown> = { sort_by: 'created_at', sort_dir: 'desc' };
+    if (o.limit != null) body.limit = o.limit;
+    return parseOffers(await this.call('POST', '/json/sentoffers', { body }));
+  }
+
+  /**
+   * The bids other people placed on this node's offers, and the swaps they became, newest first. With `offerId`,
+   * the bids on that one offer.
+   */
+  async receivedBids(o: { offerId?: string; limit?: number; offset?: number } = {}): Promise<BsxBid[]> {
+    const body: Record<string, unknown> = { sort_by: 'created_at', sort_dir: 'desc' };
+    if (o.offerId != null) {
+      requireId(o.offerId);
+      body.offer_id = o.offerId;
+    }
+    if (o.limit != null) body.limit = o.limit;
+    if (o.offset != null) body.offset = o.offset;
+    return parseBids(await this.call('POST', '/json/bids', { body }));
+  }
+
+  /** The node's rules for accepting bids by itself. */
+  async strategies(): Promise<BsxStrategy[]> {
+    return parseStrategies(await this.call('GET', '/json/automationstrategies'));
+  }
+
   async timeline(bidId: string): Promise<BsxTimelineEntry[]> {
     requireId(bidId);
     return parseTimeline(await this.call('POST', `/json/bids/${bidId}/states`, { body: { with_events: true } }));
@@ -855,6 +1005,50 @@ export class BsxClient {
   async abandonBid(bidId: string): Promise<void> {
     requireId(bidId);
     readJson(await this.call('POST', `/json/bids/${bidId}`, { body: { abandon: 'true' }, timeoutMs: BSX_SEND_MS }));
+  }
+
+  /**
+   * Puts an offer on the order book and answers with its id. No coins move until a bid on it is accepted, but with
+   * a rule that accepts bids by itself that can be at once. Sent once: if the answer is lost (bsxUncertain), look
+   * in myOffers() before offering to try again, or the book ends up with the offer twice.
+   */
+  async postOffer(o: BsxNewOffer): Promise<string> {
+    if (!Number.isInteger(o.coinFrom) || !Number.isInteger(o.coinTo) || o.coinFrom === o.coinTo) throw new Error('An offer needs two different coins');
+    if (!Number.isInteger(o.validHours) || o.validHours < 1 || o.validHours > 48) throw new Error('An offer stays up for 1 to 48 hours');
+    const body: Record<string, unknown> = {
+      coin_from: o.coinFrom,
+      coin_to: o.coinTo,
+      amt_from: requireAmount(o.amount),
+      rate: requireAmount(o.rate),
+      offer_mode: o.mode,
+      validhrs: o.validHours,
+      lockhrs: BSX_OFFER_LOCK_HOURS,
+      automation_strat_id: o.strategyId ?? -1,
+    };
+    // The node takes a field that is there, even an empty one, as the person's choice
+    if (o.minBid) body.amt_bid_min = requireAmount(o.minBid);
+    if (o.mode === 'fixed_total') body.total_to_sell = requireAmount(o.total ?? '');
+    if (o.mode === 'standing' && o.reserve) body.min_wallet_reserve = requireAmount(o.reserve);
+    const a = obj(readJson(await this.call('POST', '/json/offers/new', { body, timeoutMs: BSX_SEND_MS, money: true })));
+    const id = str(a.offer_id);
+    if (!isBsxId(id)) throw new BsxError(200, 'Your BasicSwap sent no offer id. Look in Your offers before trying again.');
+    return id;
+  }
+
+  /** Takes one of this node's offers off the order book. Swaps it already started carry on. */
+  async revokeOffer(offerId: string): Promise<void> {
+    requireId(offerId);
+    const a = obj(readJson(await this.call('POST', `/json/revokeoffer/${offerId}`, { body: {}, timeoutMs: BSX_SEND_MS })));
+    if (str(a.revoked_offer) !== offerId) throw new BsxError(200, 'Your BasicSwap didn’t say the offer was revoked. Look in Your offers.');
+  }
+
+  /**
+   * Accepts a bid someone placed on one of this node's offers, which starts the swap and commits this node's coins
+   * to it. Sent once, like placeBid: if the answer is lost, the bid's own state says whether it went through.
+   */
+  async acceptBid(bidId: string): Promise<void> {
+    requireId(bidId);
+    readJson(await this.call('POST', `/json/bids/${bidId}`, { body: { accept: 'true' }, timeoutMs: BSX_SEND_MS, money: true }));
   }
 
   /**

@@ -105,8 +105,9 @@ export const MINING_HEADERS: ReadonlySet<string> = new Set(['accept', 'authoriza
 // ------------------------------------------------------------------------------------------- Swap on DEX
 //
 // BasicSwap has one password and no narrower key, so on this server the list below is the narrowing: the page can
-// ask BasicSwap only what Swap on DEX asks (src/core/basicswap.ts). Its seed export, its settings, its offers and
-// every other page of it stay out of the page's reach, whatever script runs there.
+// ask BasicSwap only what Swap on DEX asks (src/core/basicswap.ts). Its seed export, its settings, its rules for
+// accepting bids (which the page may read and not change) and every other page of it stay out of the page's reach,
+// whatever script runs there.
 
 /** A v3 onion, the only kind of address the server will carry Swap on DEX requests to. */
 export const SWAP_ONION = /^[a-z2-7]{56}\.onion$/;
@@ -114,13 +115,20 @@ export const SWAP_ONION = /^[a-z2-7]{56}\.onion$/;
 const SWAP_ID = '[0-9a-f]{56}';
 const SWAP_TICKER = '[A-Z0-9_]{2,16}';
 
-/** Reading, and signing in. GET or POST as BasicSwap takes them. */
+/**
+ * Reading, and signing in. GET or POST as BasicSwap takes them. Taking one of the node's own offers off the order
+ * book is here too: it moves nothing and only narrows what can happen, so it is never switched off.
+ */
 const SWAP_READS: readonly RegExp[] = [
   /^\/login$/,
   /^\/json\/login$/,
   /^\/json\/coins$/,
   /^\/json\/offers$/,
   new RegExp(`^/json/offers/${SWAP_ID}$`),
+  /^\/json\/sentoffers$/,
+  new RegExp(`^/json/revokeoffer/${SWAP_ID}$`),
+  /^\/json\/automationstrategies$/,
+  /^\/json\/bids$/,
   /^\/json\/sentbids$/,
   /^\/json\/bids\/plan$/,
   new RegExp(`^/json/bids/${SWAP_ID}/states$`),
@@ -132,8 +140,18 @@ const SWAP_READS: readonly RegExp[] = [
   /^\/json\/lock$/,
 ];
 
-/** What moves coins or gives a swap up. These go through only while Swap spending is on for this server. */
-const SWAP_SPENDS: readonly RegExp[] = [/^\/json\/bids\/new$/, /^\/json\/bids\/bulk$/, new RegExp(`^/json/wallets/${SWAP_TICKER}/withdraw$`), new RegExp(`^/json/bids/${SWAP_ID}$`)];
+/**
+ * What moves coins, commits them or gives a swap up: a bid, a Smart Buy, a withdrawal, a new offer, and one bid's
+ * own path, where a bid on the node's offer is accepted and a swap is abandoned. These go through only while Swap
+ * spending is on for this server.
+ */
+const SWAP_SPENDS: readonly RegExp[] = [
+  /^\/json\/bids\/new$/,
+  /^\/json\/bids\/bulk$/,
+  /^\/json\/offers\/new$/,
+  new RegExp(`^/json/wallets/${SWAP_TICKER}/withdraw$`),
+  new RegExp(`^/json/bids/${SWAP_ID}$`),
+];
 
 /** The BasicSwap path the page asked for, checked, and whether it is one that spends. */
 export function swapPath(pathname: string): { path: string; spends: boolean } {
@@ -143,14 +161,14 @@ export function swapPath(pathname: string): { path: string; spends: boolean } {
 }
 
 /**
- * The answer the page gets for a bid or a withdrawal while spending is off: an error in BasicSwap's own form
+ * The answer the page gets for a bid, an offer or a withdrawal while spending is off: an error in BasicSwap's own form
  * ({ error } with status 200), which the app takes as the node's refusal, so it knows nothing was sent and
  * keeps no "no answer came back" note for it.
  */
 export function swapSpendingOffAnswer(): { status: number; body: string } {
   return {
     status: 200,
-    body: JSON.stringify({ error: 'Swap spending is turned off for Crossbill on this server. Turn on Swap spending in Crossbill’s actions on StartOS to bid or withdraw from here.' }),
+    body: JSON.stringify({ error: 'Swap spending is turned off for Crossbill on this server. Turn on Swap spending in Crossbill’s actions on StartOS to bid, post offers or withdraw from here.' }),
   };
 }
 
