@@ -174,6 +174,13 @@ export function bsxTimes(a: string, b: string, decimals: number): string | null 
 /** The node's ticker for a coin, and the one people know it by: BTCB2 is XBT, USDC_ARC is USDC. */
 const SHOWN: Record<string, string> = { BTCB2: 'XBT', USDC_ARC: 'USDC', USDT0_STABLE: 'USDT0' };
 
+/**
+ * The coins whose pictures ship with the app (public/coins, BasicSwap's own files), by the node's ticker: every
+ * coin BasicSwap has a wallet for. A coin it adds later shows its ticker in a plain circle until its picture is
+ * added here and in that folder.
+ */
+export const BSX_COIN_ICONS: ReadonlySet<string> = new Set(['BTCB2', 'BTC', 'LTC', 'XMR', 'ETH', 'USDC_ARC', 'USDT0_STABLE', 'PIVX', 'DASH', 'FIRO', 'BCH', 'DOGE', 'PART', 'DCR', 'NMC', 'WOW']);
+
 export function bsxShownTicker(ticker: string): string {
   return SHOWN[ticker.toUpperCase()] ?? ticker.toUpperCase();
 }
