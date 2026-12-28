@@ -1,5 +1,12 @@
 # Changes
 
+## 0.8.1
+
+Changed:
+
+- **Every coin in Swap on DEX has its picture.** BasicSwap on StartOS now offers PIVX, Dash, Firo, Bitcoin Cash and Dogecoin beside the coins it had, and those showed their ticker in a plain circle. Their pictures are in the app now, with Particl, Decred, Namecoin, Wownero and USDT0 (Stable) for when a BasicSwap has those wallets: sixteen coins in all, in the Wallets section, the coin sheets and everywhere else a coin shows. The pictures are BasicSwap's own files, copied unchanged.
+- Crossbill 0.8.1 for iPhone is build 14.
+
 ## 0.8.0
 
 New:

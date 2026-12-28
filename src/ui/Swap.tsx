@@ -16,6 +16,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  BSX_COIN_ICONS,
   bsxAmount,
   bsxBidCompleted,
   bsxBidSettled,
@@ -45,11 +46,8 @@ const SECTIONS: { id: SwapSection; label: string }[] = [
   { id: 'wallets', label: 'Wallets' },
 ];
 
-/** The coins whose icons ship with the app (public/coins, from BasicSwap), by the node's ticker. */
-const ICONS: ReadonlySet<string> = new Set(['BTC', 'BTCB2', 'XMR', 'LTC', 'ETH', 'USDC_ARC']);
-
 function CoinIcon({ ticker }: { ticker: string }) {
-  if (ICONS.has(ticker)) return <img className="swap-coin" src={`./coins/${ticker}.png`} alt="" />;
+  if (BSX_COIN_ICONS.has(ticker)) return <img className="swap-coin" src={`./coins/${ticker}.png`} alt="" />;
   return (
     <span className="swap-coin letters" aria-hidden>
       {bsxShownTicker(ticker).slice(0, 4)}

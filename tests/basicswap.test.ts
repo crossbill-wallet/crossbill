@@ -3,12 +3,14 @@
 // lock, withdrawals, offers of the node's own with the bids on them, and what the client says when an answer is
 // lost after the node acted.
 
+import { existsSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   BSX_COOKIE,
   BsxClient,
   BsxError,
   BsxUnreachable,
+  BSX_COIN_ICONS,
   BSX_OFFER_LOCK_HOURS,
   bsxAcceptAll,
   bsxAmount,
@@ -780,5 +782,18 @@ describe('offers of this node’s own', () => {
     const mine = await client.myOffers();
     expect(mine.map((o) => o.mode)).toEqual([null, null, null]);
     expect(mine.map(bsxOfferStatus)).toEqual(['revoked', 'ended', 'up']);
+  });
+});
+
+describe('coin pictures', () => {
+  it('has a picture in public/coins for every coin on the list, and no picture left off it', () => {
+    for (const ticker of BSX_COIN_ICONS) expect(existsSync(`public/coins/${ticker}.png`)).toBe(true);
+    const files = readdirSync('public/coins').filter((f) => f.endsWith('.png')).map((f) => f.slice(0, -4));
+    expect(files.sort()).toEqual([...BSX_COIN_ICONS].sort());
+  });
+
+  it('covers every coin the pretend BasicSwap has a wallet for', async () => {
+    const { client } = setup();
+    for (const c of await client.coins()) expect(BSX_COIN_ICONS.has(c.ticker)).toBe(true);
   });
 });
